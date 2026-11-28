@@ -1,0 +1,178 @@
+"""Gửi MỘT yêu cầu xin faucet testnet đã ký sẵn (tools/presign_faucet.py) khi tới giờ — chạy theo lịch trên máy nhà.
+
+Không cần seed. Mỗi lần chạy (Task Scheduler mỗi 30 phút):
+1. Chưa tới `next_ts` (24 giờ sau lần nhận gần nhất, hoặc giờ faucet hẹn) -> thoát ngay, KHÔNG gọi faucet.
+2. Ví đã nhận faucet trong 24 giờ qua (xem giao dịch ví trên explorer, kể cả nhận thủ công / agent nhận) -> hẹn
+   24 giờ sau khoản đó, thoát.
+3. Faucet phải báo đúng testnet + genesis và đang mở (/chain, /limits); không thì hẹn 30 phút.
+4. Gửi chữ ký: nonce đang dở (lần trước lỗi tạm thời) dùng LẠI — faucet hứa cùng nonce không trả hai lần; không có thì
+   lấy khung đã tới giờ gần nhất chưa dùng. Faucet bận / 5xx -> thử lại mỗi 20 giây, tối đa 15 lần (~5 phút), giữ
+   nonce. Kết quả cuối: cấp -> hẹn 24 giờ; từ chối -> bỏ nonce đó, hẹn đúng giờ faucet báo (không báo: 1-6 giờ).
+   Không bao giờ gõ lặp khi bị từ chối (hướng dẫn chính thức: "Never retry a refusal in a loop").
+
+Cách chạy:  python tools/send_presigned_claim.py   (mặc định đọc %USERPROFILE%\\.flop-faucet\\faucet_presigned.json)
+Trạng thái lưu cạnh file chữ ký (faucet_presigned_state.json). Đặt lịch: tools/install_faucet_task.ps1.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import requests  # noqa: E402
+
+import flop_agent_claim as fac  # noqa: E402
+from claim_faucet import UA, http_get, http_post  # noqa: E402
+
+DEFAULT_FILE = Path(os.environ.get("USERPROFILE") or Path.home()) / ".flop-faucet" / "faucet_presigned.json"
+EXPLORER = "https://testnet.flopscan.io"
+TRIES = 15
+PAUSE_SEC = 20
+CLOSED_WAIT = 1800
+TRANSIENT_WAIT = 900
+STALE_SLOT_SEC = 6 * 3600          # khung đã quá giờ lâu hơn chừng này thì bỏ qua (dùng khung mới hơn)
+
+
+def wallet_txs(address: str):
+    for i in range(3):
+        try:
+            r = requests.get(f"{EXPLORER}/api/accounts/{address}/transactions", params={"limit": "50"},
+                             headers={"User-Agent": UA}, timeout=20)
+            if r.status_code < 500:
+                r.raise_for_status()
+                d = r.json()
+                d = d.get("data") if isinstance(d, dict) else d
+                return d if isinstance(d, list) else []
+        except requests.RequestException:
+            pass
+        time.sleep(2 * (i + 1))
+    return None                                      # không đọc được: không kết luận gì
+
+
+def _load(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def _save(path: Path, data) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def pick(doc: dict, state: dict, now: float):
+    """Chữ ký sẽ gửi: nonce đang dở nếu có; không thì khung đã tới giờ (không quá STALE_SLOT_SEC) mới nhất chưa dùng."""
+    claims = [c for c in doc.get("claims") or [] if isinstance(c, dict)]
+    pend = state.get("pending")
+    if pend:
+        for c in claims:
+            if c.get("nonce") == pend:
+                return c
+    used = set(state.get("used") or [])
+    due = [c for c in claims if c.get("nonce") not in used and now - STALE_SLOT_SEC <= int(c.get("not_before") or 0) <= now]
+    return max(due, key=lambda c: int(c["not_before"])) if due else None
+
+
+def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs_fn=wallet_txs, sleep=time.sleep,
+        log=print) -> str:
+    """Một lượt; sửa `state` tại chỗ; trả kết quả ngắn."""
+    addr, gen = doc.get("address") or "", str(doc.get("genesis") or "").lower()
+    if now < int(state.get("next_ts") or 0):
+        return "wait"
+    txs = txs_fn(addr)
+    if txs is not None:
+        recent = [g for g in fac.incoming_grants(txs, addr) if now - g["ts"] < fac.DAY and 0 < g["amount"] <= fac.MAX_AMOUNT]
+        if recent:
+            last = max(g["ts"] for g in recent)
+            state["next_ts"] = last + fac.DAY + 120
+            state["last_ok_ts"] = max(int(state.get("last_ok_ts") or 0), last)
+            state.pop("pending", None)
+            return "already-granted"
+    base = fac.base_url()
+    try:
+        cs, chain = get(f"{base}/chain")
+        ls, lim = get(f"{base}/limits")
+    except Exception as e:
+        state["next_ts"] = now + TRANSIENT_WAIT
+        return f"error-read:{type(e).__name__}"
+    chain = chain if isinstance(chain, dict) else {}
+    if cs != 200 or chain.get("network") != "testnet" or str(chain.get("genesisHash") or "").lower() != gen \
+            or gen != fac.expected_genesis():
+        state["next_ts"] = now + 3600
+        return "chain-mismatch"                       # chữ ký chỉ hợp lệ cho đúng genesis đã ký
+    fau = (lim or {}).get("faucet") if isinstance(lim, dict) else None
+    fau = fau if isinstance(fau, dict) else {}
+    path = ((fau.get("agent") or {}) if isinstance(fau.get("agent"), dict) else {}).get("claimPath")
+    if ls != 200 or fau.get("status") != "open" or not isinstance(path, str) or not path.startswith("/"):
+        state["next_ts"] = now + CLOSED_WAIT
+        return f"faucet-closed:{fau.get('status')}"
+    c = pick(doc, state, now)
+    if c is None:
+        left = sum(1 for x in doc.get("claims") or [] if int(x.get("not_before") or 0) > now)
+        state["next_ts"] = now + CLOSED_WAIT
+        return "no-signature" if left else "no-signature:file-exhausted"
+    state["pending"] = c["nonce"]
+    for i in range(TRIES):
+        try:
+            st, body, hdr = post(f"{base}{path}", {"address": addr, "nonce": c["nonce"], "signature": c["signature"]})
+        except Exception as e:
+            st, body, hdr = 0, {"reason": type(e).__name__}, {}
+        body = body if isinstance(body, dict) else {}
+        reason = str(body.get("reason") or "")[:60]
+        wait = fac._wait_s(hdr, body)
+        if st == 200 and body.get("success") is True:
+            state.setdefault("used", []).append(c["nonce"])
+            state.pop("pending", None)
+            state["last_ok_ts"] = int(now)
+            state["next_ts"] = int(now) + fac.DAY + 120
+            state["last_tx"] = str(body.get("txHash") or "")[:80]
+            return f"claimed:{state['last_tx'][:18]}"
+        if st >= 500 or st == 0 or reason in ("retry_later", "indexer_unavailable", "grant_pending", "faucet_busy"):
+            log(f"[{i + 1}/{TRIES}] faucet bận ({st} {reason}) — chờ {PAUSE_SEC}s, giữ nguyên nonce")
+            if i < TRIES - 1:
+                sleep(PAUSE_SEC)
+            continue
+        # Kết quả cuối (4xx): nonce này xong; hẹn đúng giờ faucet báo, không có thì 1 giờ (429) hoặc 6 giờ.
+        state.setdefault("used", []).append(c["nonce"])
+        state.pop("pending", None)
+        state["next_ts"] = now + (max(60, wait) if wait is not None else (3600 if st == 429 else fac.REFUSE_MIN))
+        state["last_refusal"] = f"{st}:{reason}"
+        return f"refused:{st}:{reason}"
+    state["next_ts"] = now + TRANSIENT_WAIT           # vẫn bận sau ~5 phút: lượt lịch sau thử lại CÙNG nonce
+    return "busy-retry-later"
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Gửi một yêu cầu faucet đã ký sẵn khi tới giờ.")
+    ap.add_argument("--file", default=str(DEFAULT_FILE))
+    args = ap.parse_args(argv)
+    f = Path(args.file)
+    doc = _load(f, None)
+    if not isinstance(doc, dict) or not doc.get("claims"):
+        print(f"{time.strftime('%Y-%m-%d %H:%M:%SZ', time.gmtime())} chưa có chữ ký ký sẵn ở {f} — chạy tools/presign_faucet.py")
+        return 1
+    sf = f.with_name(f.stem + "_state.json")
+    state = _load(sf, {})
+    state = state if isinstance(state, dict) else {}
+    out = run(doc, state, time.time())
+    state["used"] = list(state.get("used") or [])[-400:]
+    state["last_outcome"], state["at"] = out, int(time.time())
+    _save(sf, state)
+    nxt = int(state.get("next_ts") or 0)
+    print(f"{time.strftime('%Y-%m-%d %H:%M:%SZ', time.gmtime())} {out}"
+          + (f" | lần sau ~{time.strftime('%Y-%m-%d %H:%MZ', time.gmtime(nxt))}" if nxt else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

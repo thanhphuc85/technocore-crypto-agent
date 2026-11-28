@@ -29,3 +29,6 @@ token_ledger_testnet.json
 flop_pacer.json
 flop_faucet.json
 *.json.tmp
+
+# Chữ ký faucet ký sẵn + trạng thái gửi (tools/presign_faucet.py) — không bí mật nhưng không thuộc repo
+faucet_presigned*.json
