@@ -48,8 +48,9 @@ KEY = "flop_direct"
 # (keys import --secret-env/--out/--password-env/--type, --output agent, session run, channel finalize) vẫn còn.
 # v0.1.523 (build 2026-11-27 02:08Z, revision b12ab55a) mang CLI 0.10.3: Flop Labs 28/11 "Use the latest command line
 # tool, older versions get refused by the chain". Job `cli-image` trong CI kéo đúng digest này và in phiên bản CLI.
-DEFAULT_IMAGE = ("ghcr.io/flop-labs/flop-core/cli:v0.1.523"
-                 "@sha256:d5f57fc65786baa877d16964b648a4cd69ce1158315ec88fb22a3715d91513aa")
+# v0.1.538 (build 2026-11-28 12:31Z, revision 172e9430): bản kèm CLI 0.10.4 (npm 12:39Z), sau nâng runtime 1014040.
+DEFAULT_IMAGE = ("ghcr.io/flop-labs/flop-core/cli:v0.1.538"
+                 "@sha256:3d467e50fef154353bb1b56a7100d36473240b9032a4451809e5e6a768b34d5e")
 # ESCROW LÀ CHI PHÍ: SDK (compute-channel/session-estimate) ghi "A cooperative spot settle pays the whole escrow
 # to the miner (D-0403), so the escrow is the cost, not a ceiling". Không đặt FLOP_DIRECT_MAX_FLOP -> escrow =
 # minEscrow của offer miner công bố (mức thấp nhất miner nhận), kẹp dưới FLOP_DIRECT_ESCROW_CAP.
