@@ -56,6 +56,9 @@ jobs:
                           typeof cc.ComputeChannelChainClient.prototype.timeout, typeof cc.ComputeChannelChainClient.prototype.expireForceOpen];
             if (need.some(t => t !== 'function')) { console.error('missing SDK pieces', need); process.exit(1); }
             console.log('SDK pieces for flop_recover.mjs: OK');"
+          FLOP_SCOUT_DRY=1 docker run --rm -w /app --entrypoint node -e FLOP_SCOUT_DRY "$IMAGE" --input-type=module \
+            -e "$(cat tools/miner_probe.mjs)" | grep -q '"pieces":"ok"' || { echo "::error::miner_probe.mjs cannot load SDK pieces"; exit 1; }
+          echo "SDK pieces for tools/miner_probe.mjs: OK"
 
   # Workflow cầm seed (agent_cron) và workflow có quyền ghi (contributions-log) chỉ cài từ
   # file khoá + hash. Job này bắt lệch: thêm phụ thuộc vào pyproject mà quên tạo lại khoá
