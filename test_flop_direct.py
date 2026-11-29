@@ -3085,3 +3085,54 @@ def test_latest_outcome_paid():
     assert fd.latest_outcome_paid([_hch(300, "REFUNDED"), _hch(900)], NOW) is False
     assert fd.latest_outcome_paid([_hch(300), _hch(900, "REFUNDED")], NOW) is True
     assert fd.latest_outcome_paid([_hch(fd.HEALTH_LOCKED_SEC + 60, "LOCKED"), _hch(4000)], NOW) is False
+
+
+# --- explorer sập: dùng sức khoẻ đã lưu (HEALTH_CACHE_SEC) -----------------------------------------------------
+
+def test_explorer_outage_reuses_saved_health_and_skips_further_reads(monkeypatch, three_miners):
+    dead = [_hch(fd.HEALTH_STALE_SEC + 600)]
+    table = {MINER: dead, M2: [_hch(300)], M3: [_hch(400)]}
+    st = {}
+    step(st, MultiCLI(), offers_fn=_offers_for(MINER, M2, M3), miner_channels_fn=_health_fn(table))
+    assert mst(st)["health"][0] == "stale" and mst(st)["health"][-1] == NOW     # lưu kèm giờ đọc
+    calls, logs = [], []
+
+    def boom(m):
+        calls.append(m)
+        raise RuntimeError("Era-T reader unavailable")
+    for k in range(2):
+        cli = MultiCLI()
+        step(st, cli, offers_fn=_offers_for(MINER, M2, M3), miner_channels_fn=boom, log=logs.append,
+             now=NOW + 900 * (k + 1))
+        assert cli.miners() and MINER not in cli.miners()            # miner chết vẫn bị xếp cuối khi explorer sập
+    assert len(calls) == 2                                            # mỗi lượt chỉ một lần gọi hỏng
+    assert any("dùng sức khoẻ đã lưu: ok" in m for m in logs)
+
+
+def test_saved_health_expires_after_the_cache_window(monkeypatch, three_miners):
+    table = {MINER: [_hch(fd.HEALTH_STALE_SEC + 600)], M2: [_hch(300)], M3: [_hch(400)]}
+    st = {}
+    step(st, MultiCLI(), offers_fn=_offers_for(MINER, M2, M3), miner_channels_fn=_health_fn(table))
+    late = NOW + fd.HEALTH_CACHE_SEC + 60
+    assert fd.cached_health(mst(st)["health"], late) == ("unknown", 0, None, None)
+
+    def boom(m):
+        raise RuntimeError("down")
+    cli = MultiCLI()
+    assert step(st, cli, offers_fn=_offers_for(MINER, M2, M3), miner_channels_fn=boom, now=late)["opened"] == 1
+
+
+def test_cached_health_downgrades_and_rejects_junk():
+    assert fd.cached_health(["ok", 3, NOW - 600, True, NOW - 60], NOW) == ("ok", 3, NOW - 600, True)
+    old_paid = NOW - fd.HEALTH_STALE_SEC - 60
+    assert fd.cached_health(["ok", 1, old_paid, True, NOW - 60], NOW)[0] == "stale"
+    for junk in (None, [], "ok", ["ok", 1], ["weird", 0, None, None, NOW], ["ok", "x", None, None, NOW],
+                 ["ok", 1, NOW, True, NOW + 999]):
+        assert fd.cached_health(junk, NOW) == ("unknown", 0, None, None)
+
+
+def test_saved_health_is_durable_but_dropped_first_when_kv_is_tight():
+    g = {"miners": {"m1": {"health": ["ok", 1, NOW, True, NOW], "fail_streak": 1}, "m2": {"health": ["new", 0, None, None, NOW]}}}
+    assert fd.durable_view(g)["miners"]["m1"]["health"][0] == "ok"
+    tight = fd.durable_view(g, level=1)["miners"]
+    assert tight == {"m1": {"fail_streak": 1}}
