@@ -5,8 +5,9 @@ Faucet chỉ cần chữ ký trên `flop-faucet-agent/v1|<genesis>|<địa chỉ
 
 - Seed nhập ẨN (getpass), chỉ nằm trong RAM; file ra KHÔNG chứa seed.
 - Địa chỉ suy ra phải đúng `--expect`; mạng và genesis đọc từ faucet `/chain` phải khớp testnet trước khi ký.
-- Mỗi ngày (UTC) ký vài KHUNG GIỜ (mặc định 19:45, 20:45, 21:45, 22:45, 23:45 — sau mốc 24 giờ của lần nhận gần nhất);
-  nonce = mili giây UTC của khung đó (số thập phân, tăng dần), nên dù faucet có đòi nonce gần giờ gửi thì vẫn khớp.
+- Mỗi ngày (UTC) ký 24 KHUNG GIỜ (mặc định hh:05 mỗi giờ): máy có thể ngủ lúc tới hạn và chỉ gửi khi bạn mở máy, nên
+  mốc 24 giờ trôi dần trong ngày — giờ nào cũng phải có sẵn chữ ký. nonce = mili giây UTC của khung đó (thập phân,
+  tăng dần), nên dù faucet có đòi nonce gần giờ gửi thì chữ ký dùng (khung vừa qua, ≤ 1 giờ) vẫn khớp.
 
 Cách chạy (từ thư mục repo, mỗi tháng một lần):
   python tools/presign_faucet.py --expect <địa chỉ ví agent>
@@ -31,7 +32,7 @@ import flop_agent_claim as fac  # noqa: E402
 import flop_gateway  # noqa: E402
 from claim_faucet import http_get, read_seed  # noqa: E402
 
-DEFAULT_SLOTS = "19:45,20:45,21:45,22:45,23:45"
+DEFAULT_SLOTS = ",".join(f"{h:02d}:05" for h in range(24))
 DEFAULT_DIR = Path(os.environ.get("USERPROFILE") or Path.home()) / ".flop-faucet"
 
 
