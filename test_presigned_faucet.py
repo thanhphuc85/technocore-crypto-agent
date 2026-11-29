@@ -56,9 +56,11 @@ def test_presign_writes_verifiable_signatures_and_no_seed(tmp_path):
     raw = out.read_text(encoding="utf-8")
     assert SEED not in raw and SEED.upper() not in raw
     doc = json.loads(raw)
-    assert doc["address"] == ADDR and doc["genesis"] == GEN and len(doc["claims"]) == 15
+    assert doc["address"] == ADDR and doc["genesis"] == GEN and len(doc["claims"]) == 72          # 3 ngày x 24 giờ
     first = doc["claims"][0]
-    assert first["not_before"] == DAY0 + 19 * 3600 + 45 * 60 and first["nonce"] == str(first["not_before"] * 1000)
+    assert first["not_before"] == DAY0 + 5 * 60 and first["nonce"] == str(first["not_before"] * 1000)
+    gaps = {b["not_before"] - a["not_before"] for a, b in zip(doc["claims"], doc["claims"][1:])}
+    assert gaps == {3600}                                       # giờ nào cũng có chữ ký: mở máy lúc nào cũng gửi được
     pub = KEY.public_key()
     for c in doc["claims"]:
         pub.verify(bytes.fromhex(c["signature"][2:]), fac.message(GEN, ADDR, c["nonce"]))
@@ -89,7 +91,7 @@ def test_sends_latest_due_slot_and_waits_a_day():
     now = DAY0 + 20 * 3600                                      # 20:00Z: khung 19:45 đã tới
     ok = (200, {"success": True, "txHash": "0xabc"})
     out = sp.run(_doc(), st, now, get=_get, post=_post([ok], sent), txs_fn=lambda a: [])
-    assert out.startswith("claimed") and sent[0]["nonce"] == str((DAY0 + 19 * 3600 + 45 * 60) * 1000)
+    assert out.startswith("claimed") and sent[0]["nonce"] == str((DAY0 + 19 * 3600 + 5 * 60) * 1000)
     assert sent[0]["address"] == ADDR and st["next_ts"] == int(now) + fac.DAY + 120 and "pending" not in st
 
 
@@ -134,7 +136,7 @@ def test_closed_faucet_or_no_due_slot_waits_without_posting():
     assert sp.run(_doc(), st, DAY0 + 20 * 3600, get=closed, post=_post([], sent), txs_fn=lambda a: []) \
         == "faucet-closed:daily_cap_reached" and sent == []
     st2 = {}
-    assert sp.run(_doc(), st2, DAY0 + 3600, get=_get, post=_post([], sent), txs_fn=lambda a: []) == "no-signature"
+    assert sp.run(_doc(), st2, DAY0 + 60, get=_get, post=_post([], sent), txs_fn=lambda a: []) == "no-signature"
     late = DAY0 + 10 * 86400
     assert sp.run(_doc(), {}, late, get=_get, post=_post([], sent), txs_fn=lambda a: []) == "no-signature:file-exhausted"
     assert sent == []
@@ -145,3 +147,11 @@ def test_genesis_mismatch_never_posts():
     other = lambda u: (200, {"network": "testnet", "genesisHash": "0x" + "11" * 32}) if u.endswith("/chain") else (200, LIMITS)  # noqa: E731
     assert sp.run(_doc(), {}, DAY0 + 20 * 3600, get=other, post=_post([], sent), txs_fn=lambda a: []) == "chain-mismatch"
     assert sent == []
+
+
+def test_claim_after_waking_in_the_morning_uses_the_slot_just_passed():
+    # Máy ngủ qua đêm, mở lúc 01:22Z: khung 01:05 (17 phút trước) được gửi, không phải khung cũ của tối hôm trước.
+    sent = []
+    now = DAY0 + 86400 + 3600 + 22 * 60
+    sp.run(_doc(), {}, now, get=_get, post=_post([(200, {"success": True, "txHash": "0x1"})], sent), txs_fn=lambda a: [])
+    assert sent[0]["nonce"] == str((DAY0 + 86400 + 3600 + 5 * 60) * 1000)
