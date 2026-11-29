@@ -1,0 +1,61 @@
+name: miner-scout
+
+# Mỗi ngày: dò miner testnet mới (endpoint do operator tự đăng trong issue flop-labs/network), kiểm chữ ký info-proof
+# bằng SDK trong image CLI ghim digest + số liệu kênh trên explorer, rồi BÁO qua Telegram. Chỉ đọc: KHÔNG seed, KHÔNG
+# mở kênh, KHÔNG tự sửa FLOP_DIRECT_MINERS (thêm miner vẫn do người duyệt). Xem tools/miner_scout.py.
+on:
+  schedule:
+    - cron: '23 2 * * *'     # 02:23Z mỗi ngày (lệch giờ chẵn — giờ chẵn GitHub hay dồn lịch)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: miner-scout
+  cancel-in-progress: false
+
+jobs:
+  scout:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5 (pinned to full SHA)
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6 (pinned)
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install --require-hashes --no-deps -r requirements.lock
+
+      # Chỉ nhớ lần báo gần nhất (để không nhắn lại cùng nội dung mỗi ngày).
+      - name: Restore scout state
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0 (pinned)
+        with:
+          path: scout_state.json
+          key: miner-scout-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: miner-scout-
+
+      - name: Scout
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FLOP_DIRECT_MINERS: ${{ vars.FLOP_DIRECT_MINERS }}
+          FLOP_SCOUT_SELF: 5CFP215CEbCtDduwG1Nzu5rmYXKfHc47wSATUi1oRvrkQnUP
+        run: python tools/miner_scout.py
+
+      - name: Keep a state file for the cache
+        if: always()
+        run: '[ -f scout_state.json ] || echo "{}" > scout_state.json'
+
+      - name: Save scout state
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0 (pinned)
+        with:
+          path: scout_state.json
+          key: miner-scout-${{ github.run_id }}-${{ github.run_attempt }}
