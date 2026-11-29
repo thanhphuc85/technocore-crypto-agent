@@ -3136,3 +3136,39 @@ def test_saved_health_is_durable_but_dropped_first_when_kv_is_tight():
     assert fd.durable_view(g)["miners"]["m1"]["health"][0] == "ok"
     tight = fd.durable_view(g, level=1)["miners"]
     assert tight == {"m1": {"fail_streak": 1}}
+
+
+# --- explorer sập, không có sức khoẻ đã lưu: xếp theo lịch sử phiên của chính ví -------------------------------
+
+def _down(m):
+    raise RuntimeError("Era-T reader unavailable")
+
+
+def test_own_history_rank():
+    assert fd.own_history_rank({}, NOW) == 1
+    assert fd.own_history_rank({"own_ok": NOW - 600}, NOW) == 0
+    assert fd.own_history_rank({"own_ok": NOW - 600, "own_fail": NOW - 60}, NOW) == 2
+    assert fd.own_history_rank({"own_ok": NOW - 60, "own_fail": NOW - 600}, NOW) == 0
+    assert fd.own_history_rank({"own_ok": NOW - 60, "fail_streak": 1}, NOW) == 2
+    old = NOW - fd.OWN_HISTORY_SEC - 60
+    assert fd.own_history_rank({"own_ok": old}, NOW) == 1 and fd.own_history_rank({"own_fail": old}, NOW) == 1
+
+
+def test_explorer_down_without_saved_health_prefers_miners_that_just_worked_for_us(monkeypatch, three_miners):
+    # Vòng xoay bắt đầu ở MINER (vừa lỗi với ví) -> trước đây bị thử trước; nay M3 (vừa xong) lên đầu, M2 (chưa rõ) kế.
+    st = {fd.KEY: {"miner_idx": 0, "miners": {fd._mkey(MINER): {"own_fail": NOW - 1800},
+                                              fd._mkey(M3): {"own_ok": NOW - 3600}}}}
+    cli = MultiCLI()
+    step(st, cli, offers_fn=_offers_for(MINER, M2, M3), miner_channels_fn=_down)
+    assert cli.miners() == [M3]
+    assert mst(st, M3)["own_ok"] == NOW and "own_fail" not in mst(st, M3)
+
+
+def test_own_failure_and_unknown_outcome_are_recorded():
+    err = (1, "", json.dumps({"ok": False, "code": "SESSION_FAILED", "message": "no answer"}))
+    st = {}
+    step(st, CLI(session=err))
+    assert mst(st)["own_fail"] == NOW and fd.own_history_rank(mst(st), NOW) == 2
+    st2 = {}
+    step(st2, CLI(session=(137, "", "")))                 # container bị giết, không JSON: không rõ kết quả
+    assert mst(st2)["own_fail"] == NOW and mst(st2)["unknown_until"] > NOW
