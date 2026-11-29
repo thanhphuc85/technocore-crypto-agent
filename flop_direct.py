@@ -98,6 +98,11 @@ STALE_PROBE_SEC = 3 * 3600
 # 3 giờ vẫn coi là "ok" tới 22:09Z. Kênh còn mở (LOCKED) chỉ tính là "không PAID" khi đã quá HEALTH_LOCKED_SEC.
 HEALTH_DEGRADED_N = 3
 HEALTH_LOCKED_SEC = 30 * 60
+# Explorer SẬP (FLOPScan hay trả 503 "Era-T reader unavailable", 29/11 có lúc >15 phút): không đọc được kênh của miner
+# thì dùng lại sức khoẻ ĐÃ LƯU của miner đó nếu chưa quá HEALTH_CACHE_SEC, thay vì coi mọi miner là "không rõ" (khi
+# đó vòng xoay có thể rơi vào miner đã chết, mất ~10 phút + phí). Đọc hỏng một miner thì cả lượt coi explorer sập,
+# không gọi tiếp cho các miner còn lại.
+HEALTH_CACHE_SEC = 6 * 3600
 # Luân phiên các miner "đang trả" có KẾT CỤC GẦN NHẤT (kênh của bất kỳ agent nào) là PAID và ví mình không đang
 # lỗi liên tiếp với miner đó: miner lâu chưa dùng nhất trước. Trước đây chỉ luân phiên miner có PAID trong 1 giờ ->
 # miner khoẻ nhưng tạm ít khách (28/11: 5EfSPZVx, 5DZg2SeJ) bị loại, mọi phiên lại dồn vào một miner.
@@ -697,7 +702,7 @@ def pace_limit(cfg: dict, now: int, salt: str = "") -> tuple[float, bool]:
 _DURABLE_TOP = ("day", "unknown_until", "wait_until", "wait_why", "prompt_idx", "miner_idx", "gnpt", "stats",
                 "last_attempt", "orphan_since", "orphan_last", "done", "unknown_escrow", "attempt", "rev")
 _DURABLE_MINER = ("unknown_until", "wait_until", "wait_why", "cap", "sessions", "unknown_nonce", "unknown_since",
-                  "unknown_escrow", "unknown_day", "fail_streak", "probe_at", "last_used")
+                  "unknown_escrow", "unknown_day", "fail_streak", "probe_at", "last_used", "health")
 _PENDING_CORE = ("channel", "ts", "network", "miner", "error", "alerted", "force", "fin_tries", "fin_at", "fin_tx",
                  "fin_alerted", "max_flop", "rec_at", "rec_tries", "rec_tx", "hold")
 _PENDING_LEARN = ("model", "model_hash", "ptok", "completion_tokens")
@@ -711,7 +716,7 @@ def durable_view(g: dict, level: int = 0) -> dict:
     (kênh lỗi luôn giữ — chúng chặn miner đang có thể khoá FLOP), mỗi mức bỏ thêm 5."""
     g = g if isinstance(g, dict) else {}
     out = {k: g[k] for k in _DURABLE_TOP if k in g and not (level >= 1 and k == "stats")}
-    out["miners"] = {k: {f: v[f] for f in _DURABLE_MINER if f in v}
+    out["miners"] = {k: {f: v[f] for f in _DURABLE_MINER if f in v and not (level >= 1 and f == "health")}
                      for k, v in (g.get("miners") or {}).items() if isinstance(v, dict)}
     out["miners"] = {k: v for k, v in out["miners"].items() if v}
     fields = _PENDING_CORE + (() if level >= 1 else _PENDING_LEARN)
@@ -941,6 +946,23 @@ def miner_health(rows, now: int) -> tuple:
     if len(tail) >= HEALTH_DEGRADED_N and not any(ok for _, ok in tail):
         return "stale", len(recent), last_paid      # đang hỏng: chỉ thăm dò, dùng lại ngay khi PAID cho ai đó
     return ("ok" if recent else "stale"), len(recent), last_paid
+
+
+def cached_health(saved, now: int) -> tuple:
+    """Sức khoẻ đã lưu [nhãn, số PAID, giờ PAID mới nhất, kết cục gần nhất PAID, lúc đọc] -> bộ 4 như lúc đọc explorer,
+    hoặc ("unknown", 0, None, None) khi không có / hỏng / cũ hơn HEALTH_CACHE_SEC. "ok" mà PAID mới nhất đã quá
+    HEALTH_STALE_SEC tính tới `now` thì hạ thành "stale" (miner có thể đã ngừng trả trong lúc explorer sập)."""
+    try:
+        label, n, last_paid, latest_ok, at = saved
+        at, n = int(at), int(n)
+        last_paid = None if last_paid is None else int(last_paid)
+    except (TypeError, ValueError):
+        return "unknown", 0, None, None
+    if label not in ("ok", "stale", "new") or not 0 <= now - at <= HEALTH_CACHE_SEC:
+        return "unknown", 0, None, None
+    if label == "ok" and (last_paid is None or now - last_paid > HEALTH_STALE_SEC):
+        label = "stale"
+    return label, n, last_paid, latest_ok if latest_ok in (True, False) else None
 
 
 def latest_outcome_paid(rows, now: int):
@@ -1545,6 +1567,7 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                                        "— không mở thêm"))
 
     _health = {}
+    _explorer = {"down": False}
 
     def health(m):
         """("ok"|"stale"|"new"|"unknown", số PAID gần đây, giờ PAID mới nhất) — đọc explorer MỘT lần mỗi miner mỗi lượt."""
@@ -1553,12 +1576,22 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
             if miner_channels_fn is None or not _health_on():
                 _health[k] = ("unknown", 0, None, None)
             else:
-                try:
-                    rows = miner_channels_fn(m["miner"])
+                rows, err = None, ""
+                if not _explorer["down"]:
+                    try:
+                        rows = miner_channels_fn(m["miner"])
+                    except Exception as e:
+                        err = type(e).__name__
+                        _explorer["down"] = True
+                if rows is not None:
                     _health[k] = miner_health(rows, now) + (latest_outcome_paid(rows, now),)
-                except Exception as e:
-                    log(f"[direct] đọc kênh của miner {m['miner'][:8]}… lỗi ({type(e).__name__}) — không chấm sức khoẻ")
-                    _health[k] = ("unknown", 0, None, None)
+                    mstate(m)["health"] = list(_health[k]) + [int(now)]
+                else:
+                    _health[k] = cached_health(mstate(m).get("health"), now)
+                    why = f"lỗi ({err})" if err else "bỏ qua (explorer đang lỗi)"
+                    log(f"[direct] đọc kênh của miner {m['miner'][:8]}… {why} — "
+                        + (f"dùng sức khoẻ đã lưu: {_health[k][0]}" if _health[k][0] != "unknown"
+                           else "không có sức khoẻ đã lưu, không chấm"))
         return _health[k]
 
     def blocked(m):
