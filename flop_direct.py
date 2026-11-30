@@ -166,10 +166,12 @@ RECOVER_ENV = ("FLOP_RECOVER_SECRET", "FLOP_RECOVER_RPC", "FLOP_RECOVER_CHANNELS
                "FLOP_RECOVER_RPC_TIMEOUT_MS")
 # EXPLORER SẬP (testnet 29-30/11: FLOPScan 503 "Era-T reader unavailable" hơn 20 giờ): kênh mồ côi không tìm được và
 # kênh lỗi đã biết id cũng không được lấy lại escrow (bước đối soát đọc explorer trước) -> 7 kênh × 0.5 FLOP nằm khoá ở
-# PendingAck quá hạn, ví cạn. flop_chainscan.mjs đọc THẲNG chain (không seed): các kênh ví đã mở kể từ một mốc, theo
-# từng giao dịch của ví (nonce). Chạy tối đa mỗi CHAIN_SCAN_SEC, chỉ khi explorer lỗi và còn khoản giữ mồ côi.
+# PendingAck quá hạn, ví cạn. flop_chainscan.mjs đọc THẲNG chain (không seed): các kênh ví đã mở trong KHUNG GIỜ của
+# từng phiên bị ngắt, theo giao dịch của ví (nonce). Chỉ quét các khung (quét cả 72 giờ từ runner GitHub quá 300 s và
+# chạm giới hạn tần suất RPC). Chạy tối đa mỗi CHAIN_SCAN_SEC, chỉ khi explorer lỗi và còn khoản giữ mồ côi.
 CHAIN_SCAN_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flop_chainscan.mjs")
-CHAIN_SCAN_ENV = ("FLOP_SCAN_RPC", "FLOP_SCAN_ADDR", "FLOP_SCAN_SINCE_MS", "FLOP_SCAN_MAX_TX", "FLOP_SCAN_RPC_TIMEOUT_MS")
+CHAIN_SCAN_ENV = ("FLOP_SCAN_RPC", "FLOP_SCAN_ADDR", "FLOP_SCAN_WINDOWS", "FLOP_SCAN_MAX_TX", "FLOP_SCAN_RPC_TIMEOUT_MS")
+CHAIN_SCAN_MAX_WINDOWS = 12        # khung giờ (phiên bị ngắt) mỗi lần quét chain, mới nhất trước
 CHAIN_SCAN_SEC = 1800
 CHAIN_SCAN_MAX_TX = 60
 FINALIZE_RETRY_SEC = 86400
@@ -874,8 +876,8 @@ def recover_channels(channels, *, wkey, addr: str, network: str, runner, log=pri
     return res
 
 
-def chain_own_channels(addr: str, since_ts: int, *, network: str, runner=None) -> list:
-    """Kênh ví `addr` đã mở từ `since_ts` (giây), đọc THẲNG chain bằng flop_chainscan.mjs trong image CLI (không seed,
+def chain_own_channels(addr: str, windows, *, network: str, runner=None) -> list:
+    """Kênh ví `addr` mở trong các khung giờ `windows` ([(từ, tới)] giây), đọc THẲNG chain bằng flop_chainscan.mjs trong image CLI (không seed,
     không ký) -> các dòng cùng dạng explorer ?agent= mà bước tìm kênh mồ côi dùng: channelId, agent, miner, escrow (raw),
     openedAt (ms). Không chạy được / không có kết quả -> ném RuntimeError (caller coi như explorer lỗi)."""
     runner = runner or _run
@@ -886,7 +888,10 @@ def chain_own_channels(addr: str, since_ts: int, *, network: str, runner=None) -
     with open(CHAIN_SCAN_SCRIPT, encoding="utf-8") as f:
         script = f.read()
     rpc_ms = rpc_timeout_ms()
-    env = {"FLOP_SCAN_RPC": rpc, "FLOP_SCAN_ADDR": addr, "FLOP_SCAN_SINCE_MS": str(int(since_ts) * 1000),
+    wins = [[int(a), int(b)] for a, b in list(windows or [])[:20]]
+    if not wins:
+        return []
+    env = {"FLOP_SCAN_RPC": rpc, "FLOP_SCAN_ADDR": addr, "FLOP_SCAN_WINDOWS": json.dumps(wins),
            "FLOP_SCAN_MAX_TX": str(CHAIN_SCAN_MAX_TX), "FLOP_SCAN_RPC_TIMEOUT_MS": str(rpc_ms)}
     rc, so, se = runner(base + ["--input-type=module", "-e", script], env, 300 + rpc_ms // 1000)
     rows, finished = [], False
@@ -1266,7 +1271,8 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
     (FLOP_DIRECT_HEALTH): miner đang trả tiền thử trước, miner ngừng trả chỉ thăm dò mỗi STALE_PROBE_SEC. Lỗi đọc ->
     không đánh giá (giữ xoay vòng như cũ).
 
-    `chain_channels_fn(address, since_ts)` -> kênh ví mở từ `since_ts`, đọc THẲNG chain (chain_own_channels). Chỉ dùng
+    `chain_channels_fn(address, windows)` -> kênh ví mở trong các khung giờ [(từ, tới)], đọc THẲNG chain
+    (chain_own_channels). Chỉ dùng
     khi EXPLORER LỖI: (a) tìm kênh mồ côi thay explorer (tối đa mỗi CHAIN_SCAN_SEC); (b) kênh LỖI đã biết id mà explorer
     không đọc được vẫn được đưa đi lấy lại escrow (flop_recover.mjs tự đọc kênh ở block đã chốt, chain tự kiểm hạn).
     Giao dịch hoàn tiền thành công (có tx + số hoàn) -> coi là ĐÃ HOÀN ngay, không chờ explorer.
@@ -1355,13 +1361,14 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                 log(f"[direct] tìm kênh mồ côi lỗi ({type(e).__name__}) — thử lại lượt sau")
         if failed and chain_channels_fn is not None and now - int(g.get("chain_scan_at") or 0) >= CHAIN_SCAN_SEC \
                 and (deadline is None or clock() + 400 < deadline):
-            # Explorer lỗi: đọc thẳng chain từ khoản giữ CŨ nhất (trừ lệch đồng hồ) — chậm (~1 phút) nên có nhịp riêng.
+            # Explorer lỗi: đọc thẳng chain trong khung giờ của từng khoản giữ (nới lệch đồng hồ), mới nhất trước —
+            # chậm (~30-60 s) nên có nhịp riêng.
             g["chain_scan_at"] = now
-            since_scan = min(_hold_window(h)[0] for h in held_live) - ORPHAN_MATCH_SKEW_SEC
+            wins = [(_hold_window(h)[0] - ORPHAN_MATCH_SKEW_SEC, _hold_window(h)[1] + ORPHAN_MATCH_SKEW_SEC)
+                    for h in sorted(held_live, key=lambda h: -int(h[0] or 0))[:CHAIN_SCAN_MAX_WINDOWS]]
             try:
-                rows, src = list(chain_channels_fn(addr, since_scan) or []), "chain"
-                log(f"[direct] explorer lỗi — đọc chain: {len(rows)} kênh ví mở từ "
-                    f"{time.strftime('%d/%m %H:%MZ', time.gmtime(since_scan))}")
+                rows, src = list(chain_channels_fn(addr, wins) or []), "chain"
+                log(f"[direct] explorer lỗi — đọc chain: {len(rows)} kênh ví trong {len(wins)} khung phiên bị ngắt")
             except Exception as e:
                 rows = []
                 log(f"[direct] tìm kênh mồ côi trên chain lỗi ({str(e)[:120] or type(e).__name__}) — thử lại sau")
