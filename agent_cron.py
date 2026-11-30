@@ -5979,8 +5979,7 @@ def direct_session_step(state: dict, private_key, now: int) -> str:
                     continue
             return min(caps) if caps else None
 
-        def balance(addr):
-            # Số dư khả dụng của ví trên explorer đúng mạng (FLOP); không đọc được -> None (không thu theo số dư).
+        def balance_explorer(addr):
             r = _explorer_get(f"{explorer}/api/accounts/{addr}", headers={"User-Agent": UA}, timeout=15)
             if r.status_code == 404:
                 return None
@@ -5994,6 +5993,18 @@ def direct_session_step(state: dict, private_key, now: int) -> str:
                 return _D(int(str(raw))) / _D(10) ** 18 if raw is not None else None
             except ValueError:
                 return None
+
+        def balance(addr):
+            # Số dư khả dụng của ví (FLOP): explorer đúng mạng; explorer lỗi/không biết -> đọc THẲNG chain qua RPC
+            # (System.Account: free - frozen). Cả hai không đọc được -> None (không thu theo số dư). Testnet 30/11:
+            # FLOPScan sập cả ngày -> lượt nào cũng "đọc số dư ví lỗi", mất chốt "ví không đủ tiền thì dừng".
+            try:
+                v = balance_explorer(addr)
+            except Exception:
+                v = None
+            if v is None and rpc_url:
+                v = direct_rpc_free_balance(rpc_call, addr)
+            return v
 
         rpc_url = direct_rpc_url(network)
 
@@ -6102,6 +6113,30 @@ _RUN_STARTED = None                  # main() đặt; ngoài main (thư viện/t
 def _mempool_blocked() -> bool:
     import token_manager
     return token_manager.testnet_enabled() and not MEMPOOL_TESTNET_ALLOWED
+
+
+def direct_rpc_free_balance(call, addr):
+    """Số dư KHẢ DỤNG (FLOP, Decimal) của `addr` đọc thẳng chain: state_getStorage System.Account -> AccountData
+    {free, reserved, frozen} (u128 LE sau nonce/consumers/providers/sufficients 4×u32) -> free - frozen. Lỗi/không có
+    tài khoản -> None (khác 0: không biết)."""
+    import hashlib
+    from decimal import Decimal as _D
+
+    import flop_gateway
+    pk = flop_gateway.account_pubkey(addr)
+    if pk is None:
+        return None
+    key = ("0x26aa394eea5630e07c48ae0c9558cef7b99d880ec681799c0cf30e8886371da9"
+           + hashlib.blake2b(pk, digest_size=16).hexdigest() + pk.hex())
+    try:
+        raw = call("state_getStorage", [key])
+        b = bytes.fromhex(str(raw or "")[2:])
+    except Exception:
+        return None
+    if len(b) < 64:
+        return None
+    free, frozen = int.from_bytes(b[16:32], "little"), int.from_bytes(b[48:64], "little")
+    return _D(max(0, free - frozen)) / _D(10) ** 18
 
 
 def direct_rpc_not_ready(call) -> str:
