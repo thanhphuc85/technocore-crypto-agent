@@ -91,7 +91,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         return "wait"
     txs = txs_fn(addr)
     if txs is not None:
-        recent = [g for g in fac.incoming_grants(txs, addr) if now - g["ts"] < fac.DAY and 0 < g["amount"] <= fac.MAX_AMOUNT]
+        recent = [g for g in fac.incoming_grants(txs, addr) if now - g["ts"] < fac.DAY and fac.MIN_GRANT <= g["amount"] <= fac.MAX_AMOUNT]
         if recent:
             last = max(g["ts"] for g in recent)
             state["next_ts"] = last + fac.DAY + 120

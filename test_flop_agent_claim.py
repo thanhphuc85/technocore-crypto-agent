@@ -218,3 +218,11 @@ def test_pending_nonce_is_replaced_after_max_age():
     later = NOW + fac.NONCE_MAX_AGE + 60
     fac.run_step(rec, KEY, ADDR, later, _get(), _post([_retry502()], sent), grants_fn=lambda a: [])
     assert sent[0][1]["nonce"] != old and int(sent[0][1]["nonce"]) >= int(later * 1000)
+
+
+def test_dust_transfer_after_a_502_is_not_taken_as_the_grant():
+    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([_retry502()], []))
+    dust = {"hash": "0xdust", "method": "transferKeepAlive", "section": "balances", "sender": OTHER,
+            "params": [{"Id": ADDR}, "1,000,000,000,000,000"], "success": True, "timestamp": str(int((NOW + 60) * 1000))}
+    rec2, out2, _ = fac.run_step(rec, KEY, ADDR, NOW + 1000, _get(), _post([_retry502()], []), grants_fn=lambda a: [dust])
+    assert out2 != "claimed-onchain" and not rec2.get("last_ok_ts")

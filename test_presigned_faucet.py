@@ -155,3 +155,13 @@ def test_claim_after_waking_in_the_morning_uses_the_slot_just_passed():
     now = DAY0 + 86400 + 3600 + 22 * 60
     sp.run(_doc(), {}, now, get=_get, post=_post([(200, {"success": True, "txHash": "0x1"})], sent), txs_fn=lambda a: [])
     assert sent[0]["nonce"] == str((DAY0 + 86400 + 3600 + 5 * 60) * 1000)
+
+
+def test_dust_transfer_from_a_stranger_is_not_a_faucet_grant():
+    # Testnet 29/11 08:32Z: một ví lạ chuyển 0.001 FLOP vào ví agent -> trước đây bị coi là "đã nhận faucet", hoãn 24 giờ.
+    dust = {"hash": "0xdust", "method": "transferKeepAlive", "section": "balances",
+            "sender": "5DLeyzzMT2jVaN14Vv9xjdeEuTmCFAf9bo72hGh4pL7LHo9h", "success": True,
+            "timestamp": str((DAY0 + 19 * 3600) * 1000), "params": [{"Id": ADDR}, "1,000,000,000,000,000"]}
+    st = {}
+    out = sp.run(_doc(), st, DAY0 + 20 * 3600, get=lambda u: (500, None), post=None, txs_fn=lambda a: [dust])
+    assert out != "already-granted" and not st.get("last_ok_ts")
