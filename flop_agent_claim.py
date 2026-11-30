@@ -36,6 +36,9 @@ REFUSE_MIN = 6 * 3600              # bị từ chối không kèm giờ chờ ->
 NETWORK_RETRY = 900                # lỗi mạng / 5xx -> 15 phút, GIỮ nonce (gửi lại an toàn)
 CLOSED_RETRY = 1800                # faucet đóng / hết tiền -> 30 phút
 MAX_AMOUNT = 1000.0                # làn agent cấp 10; số lớn hơn mức này là đơn vị sai -> không tin
+# Khoản người khác chuyển vào NHỎ hơn mức này không phải faucet (faucet cấp 10 / 25 FLOP). Testnet 29/11 08:32Z: một ví
+# lạ chuyển 0.001 FLOP vào ví agent -> bị đọc thành "đã nhận faucet", lịch xin tự hoãn 24 giờ dù chưa nhận gì.
+MIN_GRANT = 1.0
 # Nonce chưa có kết quả cuối (5xx/mạng) giữ tối đa chừng này rồi đổi nonce mới. Testnet 26/11: faucet trả 502 cho
 # mọi lần gửi nhưng VẪN chuyển 10 FLOP lúc 19:25Z -> agent giữ nonce cũ mãi, không biết đã nhận. Đổi nonce an toàn:
 # faucet tự giới hạn 10 FLOP / ví / 24 giờ nên không thể trả hai lần.
@@ -186,7 +189,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
             except Exception:
                 gs = []
             hit = sorted((g for g in gs if g["ts"] >= born - 120 and g["tx"] and g["tx"] not in known
-                          and 0 < g["amount"] <= MAX_AMOUNT), key=lambda g: g["ts"])
+                          and MIN_GRANT <= g["amount"] <= MAX_AMOUNT), key=lambda g: g["ts"])
             if hit:
                 g = hit[0]
                 rec["nonce"] = None
