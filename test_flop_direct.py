@@ -3172,3 +3172,94 @@ def test_own_failure_and_unknown_outcome_are_recorded():
     st2 = {}
     step(st2, CLI(session=(137, "", "")))                 # container bị giết, không JSON: không rõ kết quả
     assert mst(st2)["own_fail"] == NOW and mst(st2)["unknown_until"] > NOW
+
+
+# --- explorer sập: đọc thẳng chain (flop_chainscan.mjs) ---------------------------------------------------------
+
+class _ExplorerDown:
+    def get(self, cid):
+        raise RuntimeError("503 Era-T reader unavailable")
+
+
+def _boom(addr):
+    raise RuntimeError("503")
+
+
+def _expired(cid, back=5 * 10 ** 17):
+    return {cid: {"state": "pendingAck", "action": "expire", "ok": True, "tx": "0xe1", "refunded": str(back)}}
+
+
+def test_explorer_down_orphan_is_found_on_chain_then_expired_and_frees_the_daily_cap():
+    st = {}
+    step(st, CLI(session=(None, "", "")))                                      # CLI bị ngắt: không biết id kênh
+    day0 = st[fd.KEY]["day"]["escrow"]
+    seen = []
+    rows = [{"channelId": CH, "agent": ADDR, "miner": MINER, "escrow": str(5 * 10 ** 16), "openedAt": (NOW + 5) * 1000},
+            {"channelId": CH2, "agent": OTHER, "miner": MINER, "escrow": "1", "openedAt": (NOW + 5) * 1000}]
+
+    def chain(addr, since):
+        seen.append((addr, since))
+        return rows
+    step(st, RecoverCLI(), explorer=_ExplorerDown(), now=NOW + 300, own_channels_fn=_boom, chain_channels_fn=chain)
+    pend = st[fd.KEY]["pending"]
+    assert seen and seen[0][0] == ADDR and seen[0][1] <= NOW
+    assert [p["channel"] for p in pend] == [CH] and "chain" in pend[0]["error"] and pend[0]["max_flop"] == "0.05"
+    t1 = NOW + fd.RECOVER_AFTER_SEC + 60
+    cli = RecoverCLI(recover=_expired(CH, 5 * 10 ** 16))
+    step(st, cli, explorer=_ExplorerDown(), now=t1, own_channels_fn=_boom, chain_channels_fn=chain)
+    assert len(seen) == 1                                                     # đọc chain có nhịp riêng (CHAIN_SCAN_SEC)
+    assert len(cli.recover_calls) == 1 and cli.recover_calls[0]["env"]["FLOP_RECOVER_CHANNELS"] == CH
+    assert st[fd.KEY]["pending"] == [] and fd._short(CH) in st[fd.KEY]["done"]
+    assert st[fd.KEY]["stats"]["refunded"] == 1
+    assert day0 > 0 and st[fd.KEY]["day"]["escrow"] == pytest.approx(day0 - 0.05)  # cọc về ví -> trả lại trần ngày
+
+
+def test_explorer_down_known_failed_channel_is_still_recovered_only_with_the_chain_fallback():
+    st = _settle_unknown({})
+    t1 = NOW + fd.RECOVER_AFTER_SEC + 60
+    old = RecoverCLI(recover=_expired(CH2))
+    step(st, old, explorer=_ExplorerDown(), now=t1)
+    assert old.recover_calls == [] and st[fd.KEY]["pending"]                  # không có fallback: như cũ, chờ explorer
+    cli = RecoverCLI(recover=_expired(CH2))
+    step(st, cli, explorer=_ExplorerDown(), now=t1, chain_channels_fn=lambda a, s: [])
+    assert len(cli.recover_calls) == 1 and CH2 not in [p["channel"] for p in st[fd.KEY]["pending"]]
+    assert fd._short(CH2) in st[fd.KEY]["done"] and st[fd.KEY]["stats"]["refunded"] == 1                                     # gỡ khoản giữ 6 giờ của đúng phiên đó
+
+
+def test_explorer_down_closed_on_chain_is_left_to_the_explorer_and_not_reread():
+    st = _settle_unknown({})
+    t1 = NOW + fd.RECOVER_AFTER_SEC + 60
+    cli = RecoverCLI(recover={CH2: {"state": "closed", "action": "closed"}})
+    step(st, cli, explorer=_ExplorerDown(), now=t1, chain_channels_fn=lambda a, s: [])
+    p = st[fd.KEY]["pending"][0]
+    assert len(cli.recover_calls) == 1 and p["chain_final"] == t1 and "refunded" not in (st[fd.KEY].get("stats") or {})
+    again = RecoverCLI(recover={CH2: {"state": "closed", "action": "closed"}})
+    step(st, again, explorer=_ExplorerDown(), now=t1 + fd.RECOVER_RETRY_SEC + 60, chain_channels_fn=lambda a, s: [])
+    assert again.recover_calls == []
+
+
+def test_timeout_refund_still_waits_for_the_explorer():
+    st = _settle_unknown({})
+    cli = RecoverCLI(recover={CH2: {"state": "open", "action": "timeout", "ok": True, "tx": "0xt", "refunded": "7"}})
+    step(st, cli, explorer=_ExplorerDown(), now=NOW + fd.RECOVER_AFTER_SEC + 60, chain_channels_fn=lambda a, s: [])
+    assert st[fd.KEY]["pending"][0]["rec_tx"] == "0xt"                         # kênh Open: miner có thể đã làm một phần
+
+
+def test_chain_own_channels_runs_the_scan_without_a_seed_and_needs_the_done_line(monkeypatch):
+    monkeypatch.delenv("FLOP_DIRECT_CLI", raising=False)
+    seen = {}
+
+    def runner(cmd, env, timeout):
+        seen.update(cmd=cmd, env=env)
+        lines = [{"channelId": CH, "agent": ADDR, "miner": MINER, "escrow": "5", "openedAt": 1000, "block": 9},
+                 {"channelId": CH2, "agent": OTHER, "miner": MINER, "escrow": "5", "openedAt": 1000},
+                 {"channelId": "nope", "agent": ADDR}, {"done": True, "scanned": 3}]
+        return 0, "\n".join(json.dumps(x) for x in lines), ""
+    rows = fd.chain_own_channels(ADDR, 1_000, network="testnet", runner=runner)
+    assert rows == [{"channelId": CH, "agent": ADDR, "miner": MINER, "escrow": "5", "openedAt": 1000}]
+    assert seen["cmd"][:2] == ["docker", "run"] and fd.DEFAULT_IMAGE in seen["cmd"]
+    assert seen["env"]["FLOP_SCAN_SINCE_MS"] == "1000000" and seen["env"]["FLOP_SCAN_ADDR"] == ADDR
+    assert not any(k.startswith("FLOP_RECOVER") for k in seen["env"])         # chỉ đọc: không seed
+    with pytest.raises(RuntimeError):
+        fd.chain_own_channels(ADDR, 1_000, network="testnet",
+                              runner=lambda c, e, t: (1, json.dumps({"ok": False, "error": "rpc"}), ""))

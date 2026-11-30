@@ -59,6 +59,9 @@ jobs:
           FLOP_SCOUT_DRY=1 docker run --rm -w /app --entrypoint node -e FLOP_SCOUT_DRY "$IMAGE" --input-type=module \
             -e "$(cat tools/miner_probe.mjs)" | grep -q '"pieces":"ok"' || { echo "::error::miner_probe.mjs cannot load SDK pieces"; exit 1; }
           echo "SDK pieces for tools/miner_probe.mjs: OK"
+          FLOP_SCAN_DRY=1 docker run --rm -w /app --entrypoint node -e FLOP_SCAN_DRY "$IMAGE" --input-type=module \
+            -e "$(cat flop_chainscan.mjs)" | grep -q '"pieces":"ok"' || { echo "::error::flop_chainscan.mjs cannot load SDK pieces"; exit 1; }
+          echo "SDK pieces for flop_chainscan.mjs: OK"
 
   # Workflow cầm seed (agent_cron) và workflow có quyền ghi (contributions-log) chỉ cài từ
   # file khoá + hash. Job này bắt lệch: thêm phụ thuộc vào pyproject mà quên tạo lại khoá
