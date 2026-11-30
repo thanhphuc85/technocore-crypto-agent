@@ -5931,7 +5931,8 @@ def direct_session_step(state: dict, private_key, now: int) -> str:
 
         def miner_channels(miner):
             # Kênh gần đây của MỘT miner (mọi agent) — chấm sức khoẻ: miner còn trả tiền cho ai không.
-            r = _explorer_get(f"{explorer}/api/compute-channels", params={"miner": miner, "limit": "50"},
+            # 100 kênh: miner đông khách (30/11: m01 ~30 kênh/giờ) thì 50 kênh chỉ phủ ~1.5 giờ cho tỉ lệ PAID.
+            r = _explorer_get(f"{explorer}/api/compute-channels", params={"miner": miner, "limit": "100"},
                              headers={"User-Agent": UA}, timeout=15)
             r.raise_for_status()
             d = r.json()

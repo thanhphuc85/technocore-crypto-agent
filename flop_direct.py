@@ -111,6 +111,15 @@ HEALTH_CACHE_SEC = 6 * 3600
 # Testnet 29/11 11:43-12:30Z: explorer sập ~3 giờ, vòng xoay lần lượt rơi vào 5DZg2SeJ, 5EyqNiBM, 5HHGMQ3r (đều vừa
 # lỗi với ví) trong khi 5GYkfhrk/5FZAzdnV vừa trả đều.
 OWN_HISTORY_SEC = 24 * 3600
+# Trong nhóm miner "đang trả": miner có TỈ LỆ PAID cao hơn (mọi agent, HEALTH_RATE_SEC gần nhất) được thử trước; cùng bậc
+# thì vẫn lần lượt (lâu chưa dùng trước). Testnet 30/11 (6 giờ, Qwen3-8B, tính cả kênh khoá quá HEALTH_LOCKED_SEC):
+# frbl 94%, miner08 69% nhưng m01 45% (222 agent dồn vào) / m23 42% — luân phiên đều thì nửa số phiên rơi vào miner
+# kém. Chỉ đếm kênh CỠ CỦA VÍ (escrow trong [x0.25, x1.05] trần escrow): miner đặt escrow tối thiểu (m7/m2
+# 138-201-203-184 chỉ trả khi >= 3.5) trả đều kênh lớn nhưng hỏng mọi kênh cỡ của ví; kênh "bụi" 0.01-0.1 của agent
+# khác có kinh tế khác hẳn. Ít hơn HEALTH_RATE_MIN kết cục cỡ đó thì đếm mọi kênh.
+# Bậc = floor(10 x (PAID+1)/(kết cục+2)) — làm trơn để miner ít mẫu không nhảy lên đầu chỉ nhờ 1/1.
+HEALTH_RATE_SEC = 6 * 3600
+HEALTH_RATE_MIN = 4
 # Luân phiên các miner "đang trả" có KẾT CỤC GẦN NHẤT (kênh của bất kỳ agent nào) là PAID và ví mình không đang
 # lỗi liên tiếp với miner đó: miner lâu chưa dùng nhất trước. Trước đây chỉ luân phiên miner có PAID trong 1 giờ ->
 # miner khoẻ nhưng tạm ít khách (28/11: 5EfSPZVx, 5DZg2SeJ) bị loại, mọi phiên lại dồn vào một miner.
@@ -784,7 +793,7 @@ _DURABLE_TOP = ("day", "unknown_until", "wait_until", "wait_why", "prompt_idx", 
                 "chain_scan_at", "chain_closed", "runtime_old_alerted", "image")
 _DURABLE_MINER = ("unknown_until", "wait_until", "wait_why", "cap", "sessions", "unknown_nonce", "unknown_since",
                   "unknown_escrow", "unknown_day", "fail_streak", "probe_at", "last_used", "health", "own_ok",
-                  "own_fail")
+                  "own_fail", "rate")
 _PENDING_CORE = ("channel", "ts", "network", "miner", "error", "alerted", "force", "fin_tries", "fin_at", "fin_tx",
                  "fin_alerted", "max_flop", "rec_at", "rec_tries", "rec_tx", "hold", "chain_final")
 _PENDING_LEARN = ("model", "model_hash", "ptok", "completion_tokens")
@@ -798,7 +807,7 @@ def durable_view(g: dict, level: int = 0) -> dict:
     (kênh lỗi luôn giữ — chúng chặn miner đang có thể khoá FLOP), mỗi mức bỏ thêm 5."""
     g = g if isinstance(g, dict) else {}
     out = {k: g[k] for k in _DURABLE_TOP if k in g and not (level >= 1 and k == "stats")}
-    out["miners"] = {k: {f: v[f] for f in _DURABLE_MINER if f in v and not (level >= 1 and f == "health")}
+    out["miners"] = {k: {f: v[f] for f in _DURABLE_MINER if f in v and not (level >= 1 and f in ("health", "rate"))}
                      for k, v in (g.get("miners") or {}).items() if isinstance(v, dict)}
     out["miners"] = {k: v for k, v in out["miners"].items() if v}
     fields = _PENDING_CORE + (() if level >= 1 else _PENDING_LEARN)
@@ -1093,6 +1102,60 @@ def own_history_rank(st: dict, now: int) -> int:
     if int(st.get("fail_streak") or 0) or (bad and bad >= ok):
         return 2
     return 0 if ok else 1
+
+
+def miner_paid_rate(rows, now: int, max_escrow=None) -> tuple:
+    """(số kênh PAID, số kênh đã có kết cục) của MỘT miner (mọi agent) mở trong HEALTH_RATE_SEC. Kết cục = PAID, hoàn
+    tiền, hoặc còn khoá quá HEALTH_LOCKED_SEC. `max_escrow` (FLOP): chỉ đếm kênh escrow trong [x0.25, x1.05] của nó
+    nếu có đủ HEALTH_RATE_MIN kết cục cỡ đó; không thì đếm mọi kênh."""
+    lim = None
+    try:
+        cap = Decimal(str(max_escrow)) * 10 ** 18 if max_escrow else None
+        lim = (cap / 4, cap * Decimal("1.05")) if cap and cap > 0 else None
+    except (InvalidOperation, ValueError):
+        lim = None
+
+    def count(band):
+        paid = dec = 0
+        for r in rows or []:
+            if not isinstance(r, dict):
+                continue
+            try:
+                t = int(r.get("openedAt")) // 1000
+            except (TypeError, ValueError):
+                continue
+            if not 0 <= now - t <= HEALTH_RATE_SEC:
+                continue
+            if band:
+                try:
+                    if not lim[0] <= Decimal(str(r.get("escrow"))) <= lim[1]:
+                        continue
+                except (InvalidOperation, ValueError, TypeError):
+                    continue
+            pay = str(r.get("paymentStatus") or "").upper()
+            if pay == "PAID":
+                paid += 1
+                dec += 1
+            elif pay == "REFUNDED" or now - t > HEALTH_LOCKED_SEC:
+                dec += 1
+        return paid, dec
+
+    if lim is not None:
+        p, d = count(True)
+        if d >= HEALTH_RATE_MIN:
+            return p, d
+    return count(False)
+
+
+def rate_tier(rate) -> int:
+    """Bậc 0..10 từ (PAID, kết cục) đã làm trơn; không có dữ liệu -> 5 (trung tính)."""
+    try:
+        p, d = int(rate[0]), int(rate[1])
+    except (TypeError, ValueError, IndexError):
+        return 5
+    if d <= 0 or not 0 <= p <= d:
+        return 5
+    return int(10 * (p + 1) / (d + 2))
 
 
 def latest_outcome_paid(rows, now: int):
@@ -1882,6 +1945,8 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                 if rows is not None:
                     _health[k] = miner_health(rows, now) + (latest_outcome_paid(rows, now),)
                     mstate(m)["health"] = list(_health[k]) + [int(now)]
+                    cap = cfg.get("max_flop") or cfg.get("escrow_cap")
+                    mstate(m)["rate"] = list(miner_paid_rate(rows, now, cap)) + [int(now)]
                 else:
                     _health[k] = cached_health(mstate(m).get("health"), now)
                     why = f"lỗi ({err})" if err else "bỏ qua (explorer đang lỗi)"
@@ -1981,15 +2046,25 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
     rr = [miners[(start + j) % len(miners)] for j in range(len(miners))]
     if len(rr) > 1 and miner_channels_fn is not None and _health_on():
         _rank = {"ok": 0, "unknown": 1, "new": 1, "stale": 2}
+        def _tier(st_m):
+            # Tỉ lệ PAID đã lưu (đọc lượt này, hoặc lượt trước khi explorer sập, còn trong HEALTH_CACHE_SEC).
+            r = st_m.get("rate")
+            try:
+                fresh = 0 <= now - int(r[2]) <= HEALTH_CACHE_SEC
+            except (TypeError, ValueError, IndexError):
+                fresh = False
+            return rate_tier(r) if fresh else 5
+
         def _order(m):
             h = health(m)
             st_m = mstate(m)
             if h[0] == "ok" and h[3] is True and not int(st_m.get("fail_streak") or 0):
-                return (0, 0, int(st_m.get("last_used") or 0), 0)       # khoẻ: lần lượt, lâu chưa dùng trước
+                # khoẻ: tỉ lệ PAID cao trước; cùng bậc thì lần lượt, lâu chưa dùng trước
+                return (0, 0, -_tier(st_m), int(st_m.get("last_used") or 0))
             if h[0] == "unknown":                                       # explorer sập, không có sức khoẻ đã lưu
                 own = own_history_rank(st_m, now)
-                if own == 0:
-                    return (0, 0, int(st_m.get("last_used") or 0), 0)   # vừa xong với ví: luân phiên như miner khoẻ
+                if own == 0:                                            # vừa xong với ví: luân phiên như miner khoẻ
+                    return (0, 0, -_tier(st_m), int(st_m.get("last_used") or 0))
                 return (own, 1, -int(st_m.get("own_ok") or 0), 0)
             return (_rank.get(h[0], 1), 1, -(h[2] or 0), -h[1])
         rr.sort(key=_order)
