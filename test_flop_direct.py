@@ -1419,10 +1419,11 @@ def test_cli_timeout_marks_the_run_for_orphan_discovery_and_finds_the_channel():
                                                                              for a in alerts)
     assert r["outcome"] in ("pending", "hold_unknown")                                 # miner bị chặn tới khi kênh xong
     step(st, CLI(), explorer={CH: paid()}, now=NOW + 600, own_channels_fn=lambda a: rows)
-    assert st[fd.KEY]["pending"] == [] and fd._short(CH) in st[fd.KEY]["done"]
+    # Kênh mồ côi đã xong (gỡ luôn khoản giữ của phiên -> miner mở phiên mới ngay; CLI giả trả lại cùng id CH).
+    assert [p for p in st[fd.KEY]["pending"] if p.get("error")] == [] and fd._short(CH) in st[fd.KEY]["done"]
     assert tm.load_ledger()["session_cumulative"]["FLOP"] == "0.021"                 # kênh mồ côi PAID -> ghi sổ
     step(st, CLI(), explorer={CH: paid()}, now=NOW + 900, own_channels_fn=lambda a: rows)
-    assert st[fd.KEY]["pending"] == []                                                # không thêm lại kênh đã xong
+    assert [p for p in st[fd.KEY]["pending"] if p.get("error")] == []                # không thêm lại kênh đã xong
 
 
 def test_orphan_search_stops_after_its_window():
@@ -3227,11 +3228,12 @@ def test_explorer_down_orphan_is_found_on_chain_then_expired_and_frees_the_daily
     t1 = NOW + fd.RECOVER_AFTER_SEC + 60
     cli = RecoverCLI(recover=_expired(CH, 5 * 10 ** 16))
     step(st, cli, explorer=_ExplorerDown(), now=t1, own_channels_fn=_boom, chain_channels_fn=chain)
+    reopened = len(cli.sessions())                                            # miner được gỡ giữ -> mở phiên mới ngay
     assert len(seen) == 1                                                     # đọc chain có nhịp riêng (CHAIN_SCAN_SEC)
     assert len(cli.recover_calls) == 1 and cli.recover_calls[0]["env"]["FLOP_RECOVER_CHANNELS"] == CH
-    assert st[fd.KEY]["pending"] == [] and fd._short(CH) in st[fd.KEY]["done"]
+    assert [p for p in st[fd.KEY]["pending"] if p.get("error")] == [] and fd._short(CH) in st[fd.KEY]["done"]
     assert st[fd.KEY]["stats"]["refunded"] == 1
-    assert day0 > 0 and st[fd.KEY]["day"]["escrow"] == pytest.approx(day0 - 0.05)  # cọc về ví -> trả lại trần ngày
+    assert day0 > 0 and st[fd.KEY]["day"]["escrow"] == pytest.approx(day0 - 0.05 + 0.05 * reopened)  # cọc về -> trả trần
 
 
 def test_explorer_down_known_failed_channel_is_still_recovered_only_with_the_chain_fallback():
@@ -3333,3 +3335,24 @@ def test_recovery_batch_fits_the_time_left_in_the_run_instead_of_all_or_nothing(
     sent = cli.recover_calls[0]["env"]["FLOP_RECOVER_CHANNELS"].split(",")
     assert len(sent) == 3 and set(sent) <= set(ids) and any("3/7" in m for m in logs)
     assert len([c for c in ids if fd._short(c) in st[fd.KEY]["done"]]) == 3
+
+
+def test_miners_benched_for_our_runtime_incompatibility_are_released():
+    st = {fd.KEY: {"miners": {fd._mkey(MINER): {"wait_until": NOW + 4 * 3600, "wait_why": "RUNTIME_INCOMPATIBLE",
+                                                  "fail_streak": 3, "own_fail": NOW - 60}}}}
+    cli = CLI()
+    r = step(st, cli, now=NOW + 60)
+    assert r["outcome"] == "opened" and len(cli.sessions()) == 1 and not mst(st).get("fail_streak")
+
+
+def test_orphan_found_and_refunded_releases_the_miner_hold_of_that_session():
+    st = {}
+    step(st, CLI(session=(None, "", "")))                                      # CLI bị ngắt: giữ miner 6 giờ
+    assert mst(st)["unknown_until"] == NOW + fd.UNKNOWN_HOLD_SEC
+    rows = [{"channelId": CH, "agent": ADDR, "miner": MINER, "escrow": str(5 * 10 ** 16), "openedAt": (NOW + 5) * 1000}]
+    step(st, RecoverCLI(), explorer=_ExplorerDown(), now=NOW + 300, own_channels_fn=_boom, chain_channels_fn=lambda a, w: rows)
+    assert st[fd.KEY]["pending"][0]["hold"] == NOW
+    cli = RecoverCLI(recover=_expired(CH, 5 * 10 ** 16))
+    r = step(st, cli, explorer=_ExplorerDown(), now=NOW + fd.RECOVER_AFTER_SEC + 60, own_channels_fn=_boom,
+             chain_channels_fn=lambda a, w: rows)
+    assert "unknown_until" not in mst(st) and r["outcome"] == "opened"           # miner dùng lại ngay trong lượt đó

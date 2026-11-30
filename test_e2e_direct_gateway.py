@@ -176,7 +176,9 @@ def test_gateway_and_direct_together_over_many_runs(monkeypatch, tmp_path, gatew
     bal = float(led["balances"]["FLOP"])
     refs = [e.get("ref") for e in led.get("entries", []) if e.get("via") == "direct"]
     assert len(refs) == len(set(refs)) and len(refs) + len(pend_direct) == n[0]   # mọi kênh: ghi sổ đúng 1 lần / chờ
-    assert n[0] == (3 if scenario == "cli_timeout" else runs)              # timeout: miner bị giữ 6h sau lượt 3
+    # timeout ở phiên 3: kênh mồ côi được tìm lại, PAID -> gỡ khoản giữ của ĐÚNG phiên đó, miner chạy tiếp (trước 30/11
+    # giữ đủ 6 giờ dù kết cục đã rõ trên chain).
+    assert n[0] == runs
     assert not led.get("gateway_chain_low", {}).get("FLOP")                # không có lần "đọc thấp" nào
     if not gateway_own:
         assert abs(sess - (chain["spent"] / RAW - unbooked_paid)) < 1e-6   # thước đo airdrop = chain đã ghi sổ
