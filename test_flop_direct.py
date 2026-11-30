@@ -3100,6 +3100,75 @@ def test_own_failure_streak_takes_a_miner_out_of_the_rotation(monkeypatch, three
     assert cli.miners() and cli.miners()[0] != M2
 
 
+def _hce(ago, status="PAID", escrow=2.0):
+    return dict(_hch(ago, status), escrow=str(int(escrow * 10 ** 18)))
+
+
+def test_miner_paid_rate_counts_outcomes_in_window_and_escrow_band():
+    rows = [_hce(600), _hce(900), _hce(1200, "REFUNDED"), _hce(fd.HEALTH_LOCKED_SEC + 60, "LOCKED"),
+            _hce(300, "LOCKED"),                                   # còn mới: chưa có kết cục
+            _hce(fd.HEALTH_RATE_SEC + 60)]                         # ngoài cửa sổ
+    assert fd.miner_paid_rate(rows, NOW) == (2, 4)
+    assert fd.miner_paid_rate(rows, NOW, 2.0) == (2, 4)
+    # Miner đặt escrow tối thiểu: trả đều kênh 3.5 nhưng hỏng mọi kênh <= 2.0 của ví.
+    big = [_hce(600 + 60 * i, escrow=3.5) for i in range(10)]
+    small = [_hce(4000 + 60 * i, "REFUNDED", escrow=2.0) for i in range(4)]
+    assert fd.miner_paid_rate(big + small, NOW) == (10, 14)
+    assert fd.miner_paid_rate(big + small, NOW, 2.0) == (0, 4)
+    # Quá ít kết cục cỡ của ví -> đếm mọi kênh.
+    assert fd.miner_paid_rate(big + small[:2], NOW, 2.0) == (10, 12)
+    assert fd.miner_paid_rate([], NOW, 2.0) == (0, 0)
+    # Kênh "bụi" (< 0.25 x trần) không tính vào tỉ lệ cỡ của ví.
+    dust = [_hce(700 + 60 * i, "REFUNDED", escrow=0.02) for i in range(8)]
+    ok4 = [_hce(5000 + 60 * i, escrow=1.0) for i in range(4)]
+    assert fd.miner_paid_rate(dust + ok4, NOW, 2.0) == (4, 4)
+
+
+def test_rate_tier():
+    assert fd.rate_tier((0, 0)) == 5 and fd.rate_tier(None) == 5 and fd.rate_tier((5, 3)) == 5
+    assert fd.rate_tier((1, 1)) == 6                                # 1/1 không nhảy lên đầu
+    assert fd.rate_tier((20, 20)) == 9 and fd.rate_tier((9, 20)) == 4 and fd.rate_tier((0, 10)) == 0
+
+
+def test_healthy_miner_with_higher_paid_rate_goes_first(monkeypatch, three_miners):
+    # Cả ba "ok", kết cục gần nhất PAID; M3 trả 9/10, M2 4/10, MINER 5/10 -> M3 trước dù xoay vòng bắt đầu từ MINER.
+    def mk(paid, fail):
+        return [_hce(100 + 60 * i) for i in range(paid)] + [_hce(2000 + 60 * i, "REFUNDED") for i in range(fail)]
+    table = {MINER: mk(5, 5), M2: mk(4, 6), M3: mk(9, 1)}
+    st, used = {}, []
+    for k in range(3):
+        cli = MultiCLI()
+        step(st, cli, offers_fn=_offers_for(MINER, M2, M3), miner_channels_fn=_health_fn(table), now=NOW + 600 * k)
+        used += cli.miners()
+    assert used[0] == M3 and used.count(M3) == 3                     # bậc cao nhất luôn được chọn
+    assert mst(st, M3)["rate"][:2] == [9, 10]
+    # Miner tốt nhất lỗi với ví -> rời nhóm khoẻ, miner kế tiếp theo tỉ lệ được dùng.
+    st[fd.KEY]["miners"][fd._mkey(M3)]["fail_streak"] = 1
+    cli = MultiCLI()
+    step(st, cli, offers_fn=_offers_for(MINER, M2, M3), miner_channels_fn=_health_fn(table), now=NOW + 3000)
+    assert cli.miners()[0] == MINER
+
+
+def test_saved_paid_rate_orders_miners_while_explorer_is_down(monkeypatch, three_miners):
+    # Explorer sập, không có sức khoẻ đã lưu, cả ba vừa xong với ví -> tỉ lệ PAID đã lưu (còn hạn) quyết định thứ tự.
+    ok_t = NOW - 600
+    st = {fd.KEY: {"miners": {fd._mkey(MINER): {"own_ok": ok_t, "rate": [2, 10, NOW - 600]},
+                              fd._mkey(M2): {"own_ok": ok_t, "rate": [9, 10, NOW - 600]},
+                              fd._mkey(M3): {"own_ok": ok_t, "rate": [9, 10, NOW - fd.HEALTH_CACHE_SEC - 60]}}}}
+
+    def boom(m):
+        raise RuntimeError("Era-T reader unavailable")
+    cli = MultiCLI()
+    step(st, cli, offers_fn=_offers_for(MINER, M2, M3), miner_channels_fn=boom)
+    assert cli.miners()[0] == M2                                     # M3: tỉ lệ đã hết hạn -> trung tính
+
+
+def test_durable_view_keeps_rate_only_at_level_zero():
+    g = {"miners": {"k": {"rate": [1, 2, NOW], "health": ["ok", 1, NOW, True, NOW], "cap": 1}}}
+    assert fd.durable_view(g)["miners"]["k"]["rate"] == [1, 2, NOW]
+    assert "rate" not in fd.durable_view(g, 1)["miners"]["k"]
+
+
 def test_latest_outcome_paid():
     assert fd.latest_outcome_paid([], NOW) is None
     assert fd.latest_outcome_paid([_hch(300, "LOCKED")], NOW) is None                 # còn mới, chưa có kết cục
