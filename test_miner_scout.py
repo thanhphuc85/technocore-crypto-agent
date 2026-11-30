@@ -25,8 +25,8 @@ AGENTS = ["5GpoHAqeKSJJZiqWidhHfRJUEdt6jk3n2FwwhNGRLqAavdFZ", "5FZAzdnV1u9v2AjcW
 CURRENT = [{"miner": CUR, "endpoint": "https://miner.validotgo.com", "model": ms.MODEL_SLUG}]
 
 
-def ch(ago, status="PAID", agent=None, mh=ms.QWEN3_8B, paid_share=0.85):
-    esc = 500000000000000000
+def ch(ago, status="PAID", agent=None, mh=ms.QWEN3_8B, paid_share=0.85, flop=0.5):
+    esc = int(flop * 10 ** 18)
     return {"openedAt": (NOW - ago) * 1000, "paymentStatus": status, "agent": agent or AGENTS[0], "modelHash": "0x" + mh,
             "escrow": str(esc), "minerPaid": str(int(esc * paid_share)) if status == "PAID" else "0"}
 
@@ -65,14 +65,14 @@ def test_extract_needs_an_address_in_the_same_block_and_keeps_host_port_only():
         "https://m7.x.example.net": {"accounts": {ms.ss58_pubkey(A): A}, "issues": [4]}}
 
 
-def _scout(texts, proofs, table, current=CURRENT):
+def _scout(texts, proofs, table, current=CURRENT, max_escrow=None):
     asked = []
 
     def probe_fn(eps):
         asked.extend(eps)
         return {ep: proofs[ep] for ep in eps if ep in proofs}
     rep = ms.scout(NOW, texts=texts, probe_fn=probe_fn, channels_fn=lambda m: table.get(m, []), current=current,
-                   self_pub=ms.ss58_pubkey(SELF))
+                   self_pub=ms.ss58_pubkey(SELF), max_escrow=max_escrow)
     return rep, asked
 
 
@@ -192,3 +192,38 @@ def test_probe_runs_in_parallel_batches_within_the_timeout(monkeypatch):
     ms.probe(eps, runner=runner)
     assert seen["env"]["FLOP_SCOUT_MAX"] == str(ms.MAX_PROBES) and len(json.loads(seen["env"]["FLOP_SCOUT_ENDPOINTS"])) == 100
     assert seen["timeout"] == 60 + 35 * 13                                    # 100 endpoint / 8 song song
+
+
+def test_miner_that_only_pays_large_escrow_is_rejected_at_our_size():
+    # 138-201-203-184 (30/11): trả đều kênh 3.5-10 FLOP của agent khác, hỏng mọi kênh <= 2.0.
+    texts = [(1, f"{A} https://a.example.net")]
+    big = [ch(600 + 600 * i, agent=AGENTS[i % 4], flop=10.0) for i in range(8)]
+    small = [ch(5000 + 300 * i, "REFUNDED", flop=2.0) for i in range(3)]
+    rep, _ = _scout(texts, {"https://a.example.net": proof(A)}, {A: big + small}, max_escrow=2.0)
+    assert rep["candidates"] == [] and "cỡ ví" in " ".join(rep["rejected"][0]["why"])
+    # Không có cấu hình escrow -> giữ cách chấm cũ.
+    rep, _ = _scout(texts, {"https://a.example.net": proof(A)}, {A: big + small})
+    assert [c["miner"] for c in rep["candidates"]] == [A]
+
+
+def test_low_paid_ratio_at_our_size_is_rejected_and_good_miner_passes():
+    texts = [(1, f"{A} https://a.example.net")]
+    big = [ch(600 + 300 * i, agent=AGENTS[i % 4], flop=10.0) for i in range(8)]
+    rows = big + [ch(4000 + 120 * i, "REFUNDED", flop=1.5) for i in range(5)] + [ch(6000, flop=1.5),
+                                                                                 ch(6100, flop=1.5)]
+    rep, _ = _scout(texts, {"https://a.example.net": proof(A)}, {A: rows}, max_escrow=2.0)
+    assert any("tỉ lệ PAID ở escrow cỡ ví" in w for w in rep["rejected"][0]["why"])
+    ok = [ch(600 + 900 * i, agent=AGENTS[i % 4], flop=2.0) for i in range(8)]
+    rep, _ = _scout(texts, {"https://a.example.net": proof(A)}, {A: ok}, max_escrow=2.0)
+    assert [c["miner"] for c in rep["candidates"]] == [A] and "cỡ ví 8/8 PAID" in ms.summary(rep)
+
+
+def test_band_ignores_dust_and_old_channels():
+    rows = [ch(600, flop=0.02), ch(700, "REFUNDED", flop=0.02), ch(800, flop=1.0), ch(ms.WINDOW_SEC + 60, flop=1.0),
+            ch(900, "REFUNDED", flop=2.0), ch(1000, flop=2.2)]
+    assert ms.band(rows, NOW, 2.0) == (1, 2)
+
+
+def test_escrow_cap_reads_the_wallet_setting(monkeypatch):
+    monkeypatch.setenv("FLOP_DIRECT_MAX_FLOP", "2.0")
+    assert ms.escrow_cap() == 2.0
