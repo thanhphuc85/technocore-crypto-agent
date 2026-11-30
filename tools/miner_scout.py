@@ -57,6 +57,11 @@ MIN_PAID_24H = 5                  # số phiên PAID tối thiểu TRONG CỬA S
 MIN_AGENTS_24H = 3
 MIN_PAID_RATIO = 0.6              # 30/11: tỉ lệ thành công trung vị toàn mạng ~33%; miner tốt nhất ~65-90%
 MINER_SHARE = 0.85
+# Escrow CỠ CỦA VÍ (như fd.miner_paid_rate của #338): miner đặt escrow tối thiểu (138-201-203-184 m2/m7 chỉ trả khi
+# >= 3.5) trả đều kênh lớn của agent khác nhưng hỏng mọi kênh cỡ của ví -> phải có >= MIN_BAND_PAID phiên PAID ở cỡ đó,
+# và (khi đủ BAND_MIN_DECIDED kết cục) tỉ lệ PAID ở cỡ đó >= MIN_PAID_RATIO.
+MIN_BAND_PAID = 2
+BAND_MIN_DECIDED = 4
 REPEAT_SEC = 3 * DAY
 STATE_FILE = Path(os.environ.get("FLOP_SCOUT_STATE") or "scout_state.json")
 
@@ -194,8 +199,41 @@ def explorer_channels(miner: str, get=requests.get, sleep=time.sleep):
     return None
 
 
-def stats(rows, now: float, self_pub: str = "") -> dict:
-    """Số liệu trong WINDOW_SEC của một miner từ kênh explorer (mọi agent)."""
+def escrow_cap():
+    """Escrow mỗi phiên của ví (FLOP_DIRECT_MAX_FLOP, không thì trần escrow mặc định), hoặc None."""
+    try:
+        cfg, _ = fd.config()
+        v = cfg.get("max_flop") or cfg.get("escrow_cap")
+        return float(v) if v and float(v) > 0 else None
+    except Exception:
+        return None
+
+
+def band(rows, now: float, max_escrow) -> tuple:
+    """(PAID, đã có kết cục) trong WINDOW_SEC, chỉ kênh escrow trong [x0.25, x1.05] max_escrow."""
+    now = int(now)
+    lo, hi = float(max_escrow) / 4 * 1e18, float(max_escrow) * 1.05 * 1e18
+    paid = dec = 0
+    for r in rows or []:
+        try:
+            t = int(r.get("openedAt")) // 1000
+            e = int(r.get("escrow"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if not 0 <= now - t <= WINDOW_SEC or not lo <= e <= hi:
+            continue
+        pay = str(r.get("paymentStatus") or "").upper()
+        if pay == "PAID":
+            paid += 1
+            dec += 1
+        elif pay == "REFUNDED" or now - t > fd.HEALTH_LOCKED_SEC:
+            dec += 1
+    return paid, dec
+
+
+def stats(rows, now: float, self_pub: str = "", max_escrow=None) -> dict:
+    """Số liệu trong WINDOW_SEC của một miner từ kênh explorer (mọi agent). `max_escrow`: thêm "band" = số liệu ở
+    escrow cỡ của ví."""
     now = int(now)
     day = []
     for r in rows or []:
@@ -218,7 +256,8 @@ def stats(rows, now: float, self_pub: str = "") -> dict:
     label = fd.miner_health(rows, now)[0]
     return {"channels": len(day), "paid": len(paid), "ratio": (len(paid) / len(decided)) if decided else 0.0,
             "agents": len(agents), "share": (sum(shares) / len(shares)) if shares else None,
-            "hashes": sorted(h for h in hashes if h), "latest_paid": fd.latest_outcome_paid(rows, now), "label": label}
+            "hashes": sorted(h for h in hashes if h), "latest_paid": fd.latest_outcome_paid(rows, now), "label": label,
+            "band": list(band(rows, now, max_escrow)) if max_escrow else None, "cap": max_escrow}
 
 
 def qualifies(pr: dict, st: dict) -> list:
@@ -247,6 +286,13 @@ def qualifies(pr: dict, st: dict) -> list:
         why.append("miner không nhận ~85%")
     if st["hashes"] and st["hashes"] != [QWEN3_8B]:
         why.append("có kênh PAID khác model")
+    b = st.get("band")
+    if b:
+        size = f"escrow cỡ ví (<= {st['cap']:g} FLOP)"
+        if b[0] < MIN_BAND_PAID:
+            why.append(f"chỉ {b[0]} phiên PAID ở {size}/{WINDOW_LABEL}")
+        elif b[1] >= BAND_MIN_DECIDED and b[0] / b[1] < MIN_PAID_RATIO:
+            why.append(f"tỉ lệ PAID ở {size} {b[0] / b[1]:.0%}")
     return why
 
 
@@ -255,7 +301,7 @@ def configured() -> list:
     return [m for m in fd.miners_config(errs) if isinstance(m, dict)]
 
 
-def scout(now: float, *, texts, probe_fn, channels_fn, current, self_pub: str = "") -> dict:
+def scout(now: float, *, texts, probe_fn, channels_fn, current, self_pub: str = "", max_escrow=None) -> dict:
     found = extract(texts)
     cur_pub = {ss58_pubkey(m["miner"]) for m in current}
     cur_eps = {m["endpoint"].rstrip("/").lower() for m in current}
@@ -276,7 +322,7 @@ def scout(now: float, *, texts, probe_fn, channels_fn, current, self_pub: str = 
             continue                                          # miner đã có, chỉ khác endpoint
         rows = channels_fn(ss58) if channels_fn else None
         down = down or rows is None
-        st = stats(rows, now, self_pub) if rows is not None else None
+        st = stats(rows, now, self_pub, max_escrow) if rows is not None else None
         why = qualifies(pr, st)
         row = {"miner": ss58, "endpoint": ep, "issues": issues, "stats": st, "why": why}
         (cands if not why else rejected).append(row)
@@ -286,7 +332,7 @@ def scout(now: float, *, texts, probe_fn, channels_fn, current, self_pub: str = 
         if rows is None:
             down = True
             continue
-        st = stats(rows, now, self_pub)
+        st = stats(rows, now, self_pub, max_escrow)
         if st["paid"] == 0 or st["label"] == "stale":
             dead.append({"miner": m["miner"], "endpoint": m["endpoint"], "stats": st})
     return {"candidates": cands, "rejected": rejected, "dead": dead, "found": len(found), "probed": len(fresh),
@@ -297,7 +343,9 @@ def _fmt_stats(st) -> str:
     if not st:
         return "không đọc được explorer"
     share = f", miner nhận {st['share']:.0%}" if st.get("share") is not None else ""
-    return f"{WINDOW_LABEL}: {st['paid']}/{st['channels']} phiên PAID, {st['agents']} agent khác trả{share}"
+    b = st.get("band")
+    size = f", cỡ ví {b[0]}/{b[1]} PAID" if b else ""
+    return f"{WINDOW_LABEL}: {st['paid']}/{st['channels']} phiên PAID, {st['agents']} agent khác trả{share}{size}"
 
 
 def message(rep: dict) -> str:
@@ -363,7 +411,8 @@ def main() -> int:
     current = configured()
     self_pub = ss58_pubkey(os.environ.get("FLOP_SCOUT_SELF", "").strip()) or ""
     texts = github_texts(os.environ.get("GITHUB_TOKEN", ""), now)
-    rep = scout(now, texts=texts, probe_fn=probe, channels_fn=explorer_channels, current=current, self_pub=self_pub)
+    rep = scout(now, texts=texts, probe_fn=probe, channels_fn=explorer_channels, current=current, self_pub=self_pub,
+                max_escrow=escrow_cap())
     s = summary(rep)
     print(s)
     sf = os.environ.get("GITHUB_STEP_SUMMARY")

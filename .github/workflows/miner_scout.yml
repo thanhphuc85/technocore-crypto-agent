@@ -46,6 +46,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           FLOP_DIRECT_MINERS: ${{ vars.FLOP_DIRECT_MINERS }}
+          FLOP_DIRECT_MAX_FLOP: ${{ vars.FLOP_DIRECT_MAX_FLOP }}   # chấm miner ở đúng cỡ escrow của ví
           FLOP_SCOUT_SELF: 5CFP215CEbCtDduwG1Nzu5rmYXKfHc47wSATUi1oRvrkQnUP
         run: python tools/miner_scout.py
 
