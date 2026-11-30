@@ -4831,6 +4831,12 @@ def _attrib_net() -> str:
 # chấm sức khoẻ miner / đọc số dư / đối soát kênh của cả lượt. Thử lại lỗi 5xx và lỗi mạng vài lần, cách nhau ngắn.
 EXPLORER_TRIES = 3
 EXPLORER_RETRY_PAUSE = 1.5
+# Explorer SẬP (testnet 29-30/11: 503 sau ~10 s mỗi lần): mỗi lời gọi hỏng tốn ~35 s (3 lần thử + nghỉ) và một lượt gọi
+# hàng chục lần (từng kênh chờ, giao dịch ví, số dư, offer...) -> lượt 8-11 phút, lượt kế bị huỷ khi xếp hàng, việc lấy
+# lại escrow hết thời gian. Hỏng HẲN một lần (hết lượt thử) thì các lời gọi sau tới cùng host trong EXPLORER_DOWN_SEC
+# trả lỗi NGAY, cùng dạng (Response 503 / ném lỗi mạng). Mỗi lượt là một tiến trình mới: lượt sau thử lại bình thường.
+EXPLORER_DOWN_SEC = 600
+_EXPLORER_DOWN = {}
 
 
 def _explorer_get(url, **kw):
@@ -4838,6 +4844,15 @@ def _explorer_get(url, **kw):
     cuối (caller vẫn tự raise_for_status / xử lý 404); hết lượt mà chỉ có lỗi mạng thì ném lỗi đó."""
     kw.setdefault("headers", {"User-Agent": UA})
     kw.setdefault("timeout", 15)
+    host = str(url).split("/")[2] if str(url).count("/") >= 2 else str(url)
+    down = _EXPLORER_DOWN.get(host)
+    if down and time.time() < down[0]:
+        if down[1] == "exc":
+            raise requests.ConnectionError(f"explorer {host} đang lỗi — bỏ qua trong lượt này")
+        r = requests.Response()
+        r.status_code, r.url, r.reason = 503, url, "Service Unavailable (explorer đang lỗi — bỏ qua trong lượt này)"
+        r._content = b'{"error":"explorer down"}'
+        return r
     last = None
     for i in range(EXPLORER_TRIES):
         try:
@@ -4846,10 +4861,12 @@ def _explorer_get(url, **kw):
             last = e
         else:
             if r.status_code < 500:
+                _EXPLORER_DOWN.pop(host, None)
                 return r
             last = r
         if i < EXPLORER_TRIES - 1 and EXPLORER_RETRY_PAUSE > 0:
             time.sleep(EXPLORER_RETRY_PAUSE * (i + 1))
+    _EXPLORER_DOWN[host] = (time.time() + EXPLORER_DOWN_SEC, "exc" if isinstance(last, Exception) else "5xx")
     if isinstance(last, Exception):
         raise last
     return last

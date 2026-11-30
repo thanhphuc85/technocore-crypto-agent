@@ -52,3 +52,4 @@ def _fresh_direct_rpc(monkeypatch):
     import agent_cron
     monkeypatch.setattr(agent_cron, "direct_rpc_not_ready", lambda call: "")
     monkeypatch.setattr(agent_cron, "EXPLORER_RETRY_PAUSE", 0)          # thử lại explorer không ngủ trong test
+    monkeypatch.setattr(agent_cron, "_EXPLORER_DOWN", {})               # explorer "đang lỗi" không rò sang test sau

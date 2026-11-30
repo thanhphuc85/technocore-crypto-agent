@@ -47,3 +47,29 @@ def test_network_errors_are_retried_then_raised(monkeypatch):
     _seq(monkeypatch, [requests.Timeout("slow")] * ac.EXPLORER_TRIES)
     with pytest.raises(requests.Timeout):
         ac._explorer_get("https://x/api/a")
+
+
+def test_after_a_full_failure_the_same_host_fails_fast_for_the_rest_of_the_run(monkeypatch):
+    # 30/11: FLOPScan 503 sau ~10 s mỗi lần -> mỗi lời gọi ~35 s, lượt 8-11 phút, hết giờ lấy lại escrow.
+    calls = _seq(monkeypatch, [503] * ac.EXPLORER_TRIES + [200])
+    assert ac._explorer_get("https://x/api/a").status_code == 503 and len(calls) == ac.EXPLORER_TRIES
+    r = ac._explorer_get("https://x/api/b")
+    assert r.status_code == 503 and len(calls) == ac.EXPLORER_TRIES      # không gọi mạng nữa
+    with pytest.raises(requests.HTTPError):
+        r.raise_for_status()
+    assert r.json() == {"error": "explorer down"}
+    calls2 = _seq(monkeypatch, [200])
+    assert ac._explorer_get("https://other/api/a").status_code == 200 and len(calls2) == 1   # host khác: bình thường
+
+
+def test_network_outage_also_fails_fast_and_expires(monkeypatch):
+    _seq(monkeypatch, [requests.Timeout("slow")] * ac.EXPLORER_TRIES)
+    with pytest.raises(requests.Timeout):
+        ac._explorer_get("https://x/api/a")
+    calls = _seq(monkeypatch, [200])
+    with pytest.raises(requests.ConnectionError):
+        ac._explorer_get("https://x/api/a")
+    assert calls == []
+    host = "x"
+    ac._EXPLORER_DOWN[host] = (0, "exc")                                 # hết hạn -> thử lại thật
+    assert ac._explorer_get("https://x/api/a").status_code == 200 and host not in ac._EXPLORER_DOWN
