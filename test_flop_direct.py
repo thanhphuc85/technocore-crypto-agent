@@ -3296,3 +3296,20 @@ def test_explorer_down_tracked_channel_out_of_tries_is_retried_when_the_chain_li
     t1 = NOW + fd.RECOVER_RETRY_SEC + 60
     step(st, cli, explorer=_ExplorerDown(), now=t1, own_channels_fn=_boom, chain_channels_fn=lambda a, w: rows)
     assert len(cli.recover_calls) == 1 and CH2 not in [p["channel"] for p in st[fd.KEY]["pending"]]
+
+
+def test_recovery_batch_fits_the_time_left_in_the_run_instead_of_all_or_nothing():
+    # 30/11: điều kiện tính cho cả 8 kênh (870 s) khi lượt đã đi ~380/1020 s -> không lấy lại kênh nào, không log.
+    st = {}
+    step(st, CLI(session=(None, "", "")))
+    ids = ["0x" + f"{i:02x}" * 32 for i in range(1, 8)]
+    rows = [{"channelId": c, "agent": ADDR, "miner": OTHER, "escrow": str(5 * 10 ** 16), "openedAt": (NOW - 7200) * 1000}
+            for c in ids]
+    cli = RecoverCLI(recover={c: _expired(c, 5 * 10 ** 16)[c] for c in ids})
+    logs = []
+    t = [0.0]
+    step(st, cli, explorer=_ExplorerDown(), now=NOW + 300, own_channels_fn=_boom, chain_channels_fn=lambda a, w: rows,
+         deadline=150 + 90 * 3 + 30, clock=lambda: t[0], log=logs.append)
+    sent = cli.recover_calls[0]["env"]["FLOP_RECOVER_CHANNELS"].split(",")
+    assert len(sent) == 3 and set(sent) <= set(ids) and any("3/7" in m for m in logs)
+    assert len([c for c in ids if fd._short(c) in st[fd.KEY]["done"]]) == 3

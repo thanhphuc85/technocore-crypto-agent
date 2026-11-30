@@ -1615,7 +1615,19 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
             if p is None:
                 extra[cid] = r
             to_recover.append(cid)
-    if to_recover and (deadline is None or clock() + 150 + 90 * min(8, len(to_recover)) < deadline):
+        # Kênh chỉ chain biết đi TRƯỚC: chúng chỉ có ở lượt quét chain (mỗi CHAIN_SCAN_SEC); kênh đang theo dõi thì lượt
+        # nào cũng được thử lại.
+        to_recover = [c for c in to_recover if c in extra] + [c for c in to_recover if c not in extra]
+    # Lấy lại escrow theo lô VỪA thời gian còn lại của lượt (mỗi kênh ~90 s + 150 s khởi động), không phải cả lô hoặc
+    # không gì: trước đây điều kiện tính cho cả 8 kênh (870 s) mà bước này chạy khi lượt đã đi ~380/1020 s -> 7 kênh
+    # PendingAck quá hạn bị bỏ qua MỖI lượt, không một dòng log (30/11).
+    if to_recover and deadline is not None:
+        fit = int((deadline - clock() - 150) // 90)
+        if fit < min(8, len(to_recover)):
+            log(f"[direct] lấy lại escrow {max(0, fit)}/{len(to_recover)} kênh lượt này — không đủ thời gian của lượt "
+                "cho cả lô, phần còn lại lượt sau")
+        to_recover = to_recover[:max(0, fit)]
+    if to_recover:
         why = ""
         if rpc_ready_fn is not None:
             try:
