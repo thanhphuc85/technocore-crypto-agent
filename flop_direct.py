@@ -49,8 +49,11 @@ KEY = "flop_direct"
 # v0.1.523 (build 2026-11-27 02:08Z, revision b12ab55a) mang CLI 0.10.3: Flop Labs 28/11 "Use the latest command line
 # tool, older versions get refused by the chain". Job `cli-image` trong CI kéo đúng digest này và in phiên bản CLI.
 # v0.1.538 (build 2026-11-28 12:31Z, revision 172e9430): bản kèm CLI 0.10.4 (npm 12:39Z), sau nâng runtime 1014040.
-DEFAULT_IMAGE = ("ghcr.io/flop-labs/flop-core/cli:v0.1.538"
-                 "@sha256:3d467e50fef154353bb1b56a7100d36473240b9032a4451809e5e6a768b34d5e")
+# v0.1.544 (build 2026-11-30 02:27Z, revision e574b0f6; CLI 0.10.4, SDK 0.13.1 với runtime-compatibility tới 1014042):
+# testnet nâng runtime lên 1014042 -> v0.1.538 bị SDK từ chối trước khi mở kênh ("Unsupported runtime spec version
+# 1014042; qualified spec versions are ... 1014041"), lượt 30/11 07:17Z mọi phiên đều hỏng.
+DEFAULT_IMAGE = ("ghcr.io/flop-labs/flop-core/cli:v0.1.544"
+                 "@sha256:7a805c151317602977852eab4b602d993dfceeadb88dd2aac5c9376b704476d0")
 # ESCROW LÀ CHI PHÍ: SDK (compute-channel/session-estimate) ghi "A cooperative spot settle pays the whole escrow
 # to the miner (D-0403), so the escrow is the cost, not a ceiling". Không đặt FLOP_DIRECT_MAX_FLOP -> escrow =
 # minEscrow của offer miner công bố (mức thấp nhất miner nhận), kẹp dưới FLOP_DIRECT_ESCROW_CAP.
@@ -133,6 +136,9 @@ UNKNOWN_HOLD_SEC = 6 * 3600        # không rõ kết quả (CLI bị ngắt): k
 # 15 phút dư nhiều lần. Testnet 27/11: "open submission outcome unknown" mà nonce không đổi -> 2 miner bị giữ 6h vô ích.
 NONCE_RELEASE_SEC = 900
 UNSUPPORTED_BACKOFF_SEC = 24 * 3600
+# CLI/SDK cũ hơn runtime chain ("Unsupported runtime spec version"): lỗi PHÍA MÌNH, không phải miner -> nghỉ chung (không
+# chặn từng miner), báo một lần mỗi image. Ngắn hơn UNSUPPORTED_BACKOFF_SEC: thường chỉ cần đổi image là chạy lại.
+RUNTIME_OLD_BACKOFF_SEC = 3600
 PENDING_ALERT_SEC = 6 * 3600       # kênh chưa xong quá chừng này -> báo (có thể đang bị khoá)
 PENDING_KEEP = 50
 EMPTY_STREAK_MAX = 3               # phiên LIỀN trả escrow mà không có câu trả lời -> ngừng miner đó
@@ -716,7 +722,7 @@ def pace_limit(cfg: dict, now: int, salt: str = "") -> tuple[float, bool]:
 
 _DURABLE_TOP = ("day", "unknown_until", "wait_until", "wait_why", "prompt_idx", "miner_idx", "gnpt", "stats",
                 "last_attempt", "orphan_since", "orphan_last", "done", "unknown_escrow", "attempt", "rev",
-                "chain_scan_at", "chain_closed")
+                "chain_scan_at", "chain_closed", "runtime_old_alerted")
 _DURABLE_MINER = ("unknown_until", "wait_until", "wait_why", "cap", "sessions", "unknown_nonce", "unknown_since",
                   "unknown_escrow", "unknown_day", "fail_streak", "probe_at", "last_used", "health", "own_ok",
                   "own_fail")
@@ -2193,11 +2199,13 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
             log(f"[direct] phiên với miner {m['miner'][:8]}… thất bại (mã {rc}): {msg[:200]}"
                 + (f" — kênh {ch[:12]}…" if has_ch else ""))
             unsupported = "unknown option" in low or "unknown command" in low      # lỗi cú pháp: CLI chưa làm gì
+            runtime_old = "unsupported runtime spec version" in low                # SDK từ chối runtime chain mới
             ambiguous = "outcome unknown" in low or "recovery failed" in low
             # Từ chối RÕ RÀNG trước khi có kênh: JSON ok:false không mơ hồ, lỗi cú pháp, hoặc Docker không khởi động được
             # container. Còn lại (thoát lỗi KHÔNG kèm JSON: container bị giết 137, Node crash...) = KHÔNG RÕ: CLI có thể đã
             # mở kênh trước khi chết. Trước đây nhánh này chỉ nghỉ 1 giờ, kênh (nếu có) không bao giờ được tìm lại.
-            refused = not ambiguous and (unsupported or err.get("ok") is False or _never_started(cmd, rc))
+            refused = not ambiguous and (unsupported or runtime_old or err.get("ok") is False
+                                         or _never_started(cmd, rc))
             if has_ch:
                 g["pending"] = g["pending"] + [{"channel": ch, "ts": now, "network": network, "miner": m["miner"],
                                                 "model": m["model"], "error": msg[:120], "max_flop": max_flop,
@@ -2209,6 +2217,16 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                 g["day"] = ds
                 if bal["avail"] is not None:
                     bal["avail"] += Decimal(max_flop)
+            if runtime_old and not has_ch:
+                g.update(wait_until=now + RUNTIME_OLD_BACKOFF_SEC, wait_why="CLI too old for chain runtime")
+                img = _env("FLOP_DIRECT_IMAGE") or DEFAULT_IMAGE
+                if g.get("runtime_old_alerted") != img:
+                    g["runtime_old_alerted"] = img
+                    alert(f"⛔ FLOP direct: CLI/SDK trong image không nhận runtime hiện tại của chain ({msg[:110]}) — "
+                          f"không mở được phiên nào; nghỉ chung {RUNTIME_OLD_BACKOFF_SEC // 60} phút/lần, không chặn "
+                          "miner. Cần image CLI mới hơn (flop_direct.DEFAULT_IMAGE / FLOP_DIRECT_IMAGE).")
+                last = ("cli_outdated", msg)
+                break
             if unsupported:
                 g.update(wait_until=now + UNSUPPORTED_BACKOFF_SEC, wait_why="CLI unsupported option")
                 alert(f"⛔ FLOP direct: CLI không nhận tuỳ chọn ({msg[:120]}) — dừng 24h, kiểm phiên bản image/CLI.")

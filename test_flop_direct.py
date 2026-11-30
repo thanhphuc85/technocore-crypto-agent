@@ -817,6 +817,26 @@ def test_unsupported_option_stops_every_miner(monkeypatch, three_miners):
     assert step(st, MultiCLI(), offers_fn=_offers_for(MINER, M2, M3), now=NOW + 300)["outcome"] == "backoff"
 
 
+def test_cli_too_old_for_the_chain_runtime_is_our_fault_not_the_miners(monkeypatch, three_miners):
+    # 30/11 07:17Z: runtime testnet 1014042, SDK trong image v0.1.538 chỉ nhận tới 1014041 -> mọi phiên hỏng và agent
+    # chặn từng miner (lỗi 3 lần liền — nghỉ 4h) dù lỗi nằm ở CLI của mình.
+    monkeypatch.setenv("FLOP_DIRECT_MAX_PER_RUN", "3")
+    err = json.dumps({"ok": False, "message": "Unsupported runtime spec version 1014042; qualified spec versions are "
+                                              "1013000, 1014040, 1014041"})
+    cli = MultiCLI(by_miner={MINER: (1, "", err)})
+    st, alerts = {}, []
+    r = step(st, cli, offers_fn=_offers_for(MINER, M2, M3), alerts=alerts)
+    g = st[fd.KEY]
+    assert r["outcome"] == "cli_outdated" and cli.miners() == [MINER]               # dừng ngay, không thử miner khác
+    assert not mst(st).get("fail_streak") and not mst(st).get("wait_until")         # không chặn miner
+    assert g["wait_until"] == NOW + fd.RUNTIME_OLD_BACKOFF_SEC and len(alerts) == 1
+    assert g["day"]["escrow"] == 0                                                   # chưa mở kênh: trả lại trần ngày
+    assert step(st, MultiCLI(), offers_fn=_offers_for(MINER, M2, M3), now=NOW + 300)["outcome"] == "backoff"
+    cli2 = MultiCLI(by_miner={MINER: (1, "", err)})
+    step(st, cli2, offers_fn=_offers_for(MINER, M2, M3), now=NOW + fd.RUNTIME_OLD_BACKOFF_SEC + 60, alerts=alerts)
+    assert len(alerts) == 1                                                          # báo một lần mỗi image
+
+
 def test_own_wallet_and_denied_entries_are_dropped_but_others_used(monkeypatch):
     monkeypatch.delenv("FLOP_DIRECT_MINER")
     monkeypatch.delenv("FLOP_DIRECT_ENDPOINT")
