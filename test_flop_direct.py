@@ -3356,3 +3356,15 @@ def test_orphan_found_and_refunded_releases_the_miner_hold_of_that_session():
     r = step(st, cli, explorer=_ExplorerDown(), now=NOW + fd.RECOVER_AFTER_SEC + 60, own_channels_fn=_boom,
              chain_channels_fn=lambda a, w: rows)
     assert "unknown_until" not in mst(st) and r["outcome"] == "opened"           # miner dùng lại ngay trong lượt đó
+
+
+def test_a_new_cli_image_clears_every_miner_failure_once():
+    # 30/11: 5 miner nghỉ tới 4h vì client cũ ("session failed"), không phải vì miner.
+    st = {fd.KEY: {"image": "ghcr.io/x/cli:old@sha256:" + "0" * 64, "wait_until": NOW + 3000, "wait_why": "CLI too old",
+                   "miners": {fd._mkey(MINER): {"wait_until": NOW + 4 * 3600, "wait_why": "session failed",
+                                                "fail_streak": 3, "own_fail": NOW - 60, "unknown_until": 0}}}}
+    logs, cli = [], CLI()
+    r = step(st, cli, now=NOW + 60, log=logs.append)
+    assert r["outcome"] == "opened" and st[fd.KEY]["image"] == fd.DEFAULT_IMAGE and any("image CLI mới" in m for m in logs)
+    st[fd.KEY]["miners"][fd._mkey(MINER)].update(wait_until=NOW + 9999, fail_streak=2)
+    assert step(st, CLI(), now=NOW + 120)["outcome"] == "backoff"                    # cùng image: không xoá nữa
