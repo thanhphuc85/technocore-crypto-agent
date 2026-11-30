@@ -3197,12 +3197,12 @@ def test_explorer_down_orphan_is_found_on_chain_then_expired_and_frees_the_daily
     rows = [{"channelId": CH, "agent": ADDR, "miner": MINER, "escrow": str(5 * 10 ** 16), "openedAt": (NOW + 5) * 1000},
             {"channelId": CH2, "agent": OTHER, "miner": MINER, "escrow": "1", "openedAt": (NOW + 5) * 1000}]
 
-    def chain(addr, since):
-        seen.append((addr, since))
+    def chain(addr, wins):
+        seen.append((addr, wins))
         return rows
     step(st, RecoverCLI(), explorer=_ExplorerDown(), now=NOW + 300, own_channels_fn=_boom, chain_channels_fn=chain)
     pend = st[fd.KEY]["pending"]
-    assert seen and seen[0][0] == ADDR and seen[0][1] <= NOW
+    assert seen and seen[0][0] == ADDR and any(a <= NOW + 5 <= b for a, b in seen[0][1])   # khung của phiên bị ngắt
     assert [p["channel"] for p in pend] == [CH] and "chain" in pend[0]["error"] and pend[0]["max_flop"] == "0.05"
     t1 = NOW + fd.RECOVER_AFTER_SEC + 60
     cli = RecoverCLI(recover=_expired(CH, 5 * 10 ** 16))
@@ -3255,11 +3255,12 @@ def test_chain_own_channels_runs_the_scan_without_a_seed_and_needs_the_done_line
                  {"channelId": CH2, "agent": OTHER, "miner": MINER, "escrow": "5", "openedAt": 1000},
                  {"channelId": "nope", "agent": ADDR}, {"done": True, "scanned": 3}]
         return 0, "\n".join(json.dumps(x) for x in lines), ""
-    rows = fd.chain_own_channels(ADDR, 1_000, network="testnet", runner=runner)
+    rows = fd.chain_own_channels(ADDR, [(1_000, 1_900)], network="testnet", runner=runner)
     assert rows == [{"channelId": CH, "agent": ADDR, "miner": MINER, "escrow": "5", "openedAt": 1000}]
     assert seen["cmd"][:2] == ["docker", "run"] and fd.DEFAULT_IMAGE in seen["cmd"]
-    assert seen["env"]["FLOP_SCAN_SINCE_MS"] == "1000000" and seen["env"]["FLOP_SCAN_ADDR"] == ADDR
+    assert json.loads(seen["env"]["FLOP_SCAN_WINDOWS"]) == [[1000, 1900]] and seen["env"]["FLOP_SCAN_ADDR"] == ADDR
+    assert fd.chain_own_channels(ADDR, [], network="testnet", runner=runner) == []
     assert not any(k.startswith("FLOP_RECOVER") for k in seen["env"])         # chỉ đọc: không seed
     with pytest.raises(RuntimeError):
-        fd.chain_own_channels(ADDR, 1_000, network="testnet",
+        fd.chain_own_channels(ADDR, [(1_000, 1_900)], network="testnet",
                               runner=lambda c, e, t: (1, json.dumps({"ok": False, "error": "rpc"}), ""))
