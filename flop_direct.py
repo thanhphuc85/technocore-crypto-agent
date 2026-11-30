@@ -1314,6 +1314,12 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
         return done("unconfigured", reason="chưa có khoá ví (FLOP_WALLET_SEED_HEX hoặc FLOP_WALLET_USE_DID=on)")
     addr = fg.wallet_address(wkey)
     ms = {k: dict(v) for k, v in (g.get("miners") or {}).items() if isinstance(v, dict)}
+    # Miner bị nghỉ vì SDK của CHÍNH MÌNH không nhận runtime chain (trước khi có nhánh cli_outdated, 30/11 07:17Z): không
+    # phải lỗi miner -> gỡ nghỉ, chuỗi lỗi và mốc "lỗi gần nhất".
+    for st_m in ms.values():
+        if str(st_m.get("wait_why") or "") == "RUNTIME_INCOMPATIBLE":
+            for f in ("wait_until", "wait_why", "fail_streak", "own_fail"):
+                st_m.pop(f, None)
     to_finalize = []
     to_recover = []
     # Lượt TRƯỚC bị giết giữa một phiên (mốc `attempt` lưu trước khi gọi CLI vẫn còn): không biết kênh đã mở chưa.
@@ -1403,9 +1409,13 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                       and not (len(h) >= 4 and h[3] and rm and not fg.same_account(h[3], rm))), None)
             if j is None:
                 continue
-            holds.pop(j)
+            h = holds.pop(j)
             rec = {"channel": cid.lower(), "ts": opened or now, "network": network,
                    "miner": rm, "error": f"mồ côi (CLI bị ngắt, tìm lại qua {src})"}
+            if h[0]:
+                # Khoản giữ 6 giờ của ĐÚNG phiên này (unknown_since của miner == ts khoản giữ): kênh có kết cục trên chain
+                # (hoàn / trả) thì gỡ luôn, không chặn miner đủ 6 giờ (30/11: 4 miner bị giữ dù cọc đã lấy lại xong).
+                rec["hold"] = int(h[0])
             esc = _flop(r.get("escrow"))
             if esc:
                 rec["max_flop"] = _flop_str(esc)       # escrow THẬT (cổng gateway trừ đúng số, không lấy trần)
