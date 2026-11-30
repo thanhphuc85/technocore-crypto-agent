@@ -716,7 +716,7 @@ def pace_limit(cfg: dict, now: int, salt: str = "") -> tuple[float, bool]:
 
 _DURABLE_TOP = ("day", "unknown_until", "wait_until", "wait_why", "prompt_idx", "miner_idx", "gnpt", "stats",
                 "last_attempt", "orphan_since", "orphan_last", "done", "unknown_escrow", "attempt", "rev",
-                "chain_scan_at")
+                "chain_scan_at", "chain_closed")
 _DURABLE_MINER = ("unknown_until", "wait_until", "wait_why", "cap", "sessions", "unknown_nonce", "unknown_since",
                   "unknown_escrow", "unknown_day", "fail_streak", "probe_at", "last_used", "health", "own_ok",
                   "own_fail")
@@ -1351,7 +1351,8 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
         g.pop("orphan_since", None)
         g.pop("orphan_last", None)
         g.pop("unknown_escrow", None)
-    elif held_live and (own_channels_fn is not None or chain_channels_fn is not None):
+    chain_rows = []
+    if held_live and (own_channels_fn is not None or chain_channels_fn is not None):
         rows, src, failed = [], "explorer", own_channels_fn is None
         if own_channels_fn is not None:
             try:
@@ -1368,6 +1369,7 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                     for h in sorted(held_live, key=lambda h: -int(h[0] or 0))[:CHAIN_SCAN_MAX_WINDOWS]]
             try:
                 rows, src = list(chain_channels_fn(addr, wins) or []), "chain"
+                chain_rows = rows
                 log(f"[direct] explorer lỗi — đọc chain: {len(rows)} kênh ví trong {len(wins)} khung phiên bị ngắt")
             except Exception as e:
                 rows = []
@@ -1595,7 +1597,25 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                 elif p["fin_tries"] >= FINALIZE_MAX_TRIES:
                     alert(f"⚠️ FLOP direct: finalize kênh settle cưỡng bức {p['channel'][:18]}… thất bại "
                           f"{p['fin_tries']} lần ({info_s[:100]}) — FLOP còn khoá, chi tiêu chưa được tính; kiểm tay.")
-    if to_recover and (deadline is None or clock() + 150 + 90 * len(to_recover) < deadline):
+    # Explorer sập: MỌI kênh của ví mà chain vừa liệt kê (khung các phiên bị ngắt), chưa xử lý xong, cũng đi lấy lại escrow —
+    # kể cả kênh không khớp khoản giữ nào và kênh đã theo dõi nhưng hết lượt thử. An toàn: flop_recover.mjs chỉ hoàn kênh
+    # ĐỨNG TÊN VÍ đang PendingAck/Open QUÁ HẠN (tiền về chính ví), kênh khác chỉ đọc. Lượt 30/11 06:28Z: chain liệt kê 14
+    # kênh mà 7 kênh PendingAck quá hạn (3.5 FLOP) không được gửi đi vì không khớp khoản giữ / hết lượt thử.
+    extra = {}
+    if chain_rows:
+        skip = set(g.get("done") or []) | set(g.get("chain_closed") or [])
+        by_id = {str(p.get("channel") or "").lower(): p for p in g["pending"]}
+        for r in chain_rows:
+            cid = str(r.get("channelId") or "").lower()
+            if not _CHANNEL_RE.match(cid) or _short(cid) in skip or cid in to_recover:
+                continue
+            p = by_id.get(cid)
+            if p is not None and (p.get("chain_final") or now - int(p.get("rec_at") or 0) < RECOVER_RETRY_SEC):
+                continue
+            if p is None:
+                extra[cid] = r
+            to_recover.append(cid)
+    if to_recover and (deadline is None or clock() + 150 + 90 * min(8, len(to_recover)) < deadline):
         why = ""
         if rpc_ready_fn is not None:
             try:
@@ -1644,6 +1664,38 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                     log(f"[direct] kênh {p['channel'][:12]}… trên chain: {r.get('state')} ({act})")
             if closed:
                 g["pending"] = [p for p in g["pending"] if p.get("channel") not in closed]
+            for cid, row in extra.items():
+                r = results.get(cid)
+                if not r:
+                    continue
+                act = r.get("action")
+                try:
+                    back = int(str(r.get("refunded") or "0"))
+                except ValueError:
+                    back = 0
+                try:
+                    opened = int(row.get("openedAt") or 0) // 1000
+                except (TypeError, ValueError):
+                    opened = 0
+                rec = {"channel": cid, "ts": opened or now, "network": network, "miner": str(row.get("miner") or ""),
+                       "error": "kênh của ví tìm qua chain (explorer sập)"}
+                esc = _flop(row.get("escrow"))
+                if esc:
+                    rec["max_flop"] = _flop_str(esc)
+                if r.get("ok") is True and r.get("tx") and back > 0 and act == "expire":
+                    _close_refunded(g, ms, rec, now, _flop(back))
+                    log(f"[direct] đã gửi expireForceOpen cho kênh {cid[:12]}… (tx {str(r['tx'])[:12]}…) — chain hoàn "
+                        f"{float(_flop(back)):.6g} FLOP về ví")
+                elif r.get("ok") is True and r.get("tx"):
+                    # timeout (kênh Open: miner có thể đã làm một phần): theo dõi để explorer phân xử khi sống lại.
+                    g["pending"].append({**rec, "rec_tx": str(r["tx"])[:80], "rec_at": now, "rec_tries": 1})
+                    log(f"[direct] đã gửi {act} cho kênh {cid[:12]}… (tx {str(r['tx'])[:12]}…) — chờ explorer ghi nhận")
+                elif r.get("ok") is False:
+                    log(f"[direct] lấy lại escrow kênh {cid[:12]}… lỗi ({act}): {str(r.get('error'))[:160]}")
+                elif act in ("closed", "none", "foreign"):
+                    # Đã đóng (trả hay hoàn: explorer/quét mất dấu phân xử) hoặc không phải của ví: khỏi gửi lại mỗi lần quét.
+                    g["chain_closed"] = ([c for c in (g.get("chain_closed") or []) if c != _short(cid)]
+                                         + [_short(cid)])[-DONE_KEEP:]
     if not enabled():
         return done("off", reason="đã tắt — chỉ đối soát kênh còn chờ")
     cfg, errs = config()

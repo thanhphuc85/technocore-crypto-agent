@@ -3264,3 +3264,35 @@ def test_chain_own_channels_runs_the_scan_without_a_seed_and_needs_the_done_line
     with pytest.raises(RuntimeError):
         fd.chain_own_channels(ADDR, [(1_000, 1_900)], network="testnet",
                               runner=lambda c, e, t: (1, json.dumps({"ok": False, "error": "rpc"}), ""))
+
+
+def test_explorer_down_every_own_chain_channel_goes_to_recovery_even_without_a_matching_hold():
+    # Lượt 30/11 06:28Z: chain liệt kê 14 kênh của ví nhưng 7 kênh PendingAck quá hạn không khớp khoản giữ -> không ai
+    # gửi expireForceOpen. Giờ mọi kênh ví chain liệt kê (chưa xong) đều đi lấy lại escrow; script tự kiểm hạn trên chain.
+    st = {}
+    step(st, CLI(session=(None, "", "")))                                      # có khoản giữ -> có quét chain
+    third = "0x" + "ef" * 32
+    rows = [{"channelId": CH2, "agent": ADDR, "miner": OTHER, "escrow": str(5 * 10 ** 16), "openedAt": (NOW - 7200) * 1000},
+            {"channelId": third, "agent": ADDR, "miner": OTHER, "escrow": str(5 * 10 ** 16), "openedAt": (NOW - 7000) * 1000}]
+    cli = RecoverCLI(recover={**_expired(CH2, 5 * 10 ** 16), third: {"state": "closed", "action": "closed"}})
+    step(st, cli, explorer=_ExplorerDown(), now=NOW + 300, own_channels_fn=_boom, chain_channels_fn=lambda a, w: rows)
+    assert set(cli.recover_calls[0]["env"]["FLOP_RECOVER_CHANNELS"].split(",")) == {CH2, third}
+    g = st[fd.KEY]
+    assert fd._short(CH2) in g["done"] and g["stats"]["refunded"] == 1          # đã hoàn: xong
+    assert fd._short(third) in g["chain_closed"] and fd._short(third) not in g["done"]   # đã đóng: để explorer phân xử
+    again = RecoverCLI()
+    step(st, again, explorer=_ExplorerDown(), now=NOW + 300 + fd.CHAIN_SCAN_SEC, own_channels_fn=_boom,
+         chain_channels_fn=lambda a, w: rows)
+    assert again.recover_calls == []                                          # không gửi lại kênh đã xong / đã đóng
+
+
+def test_explorer_down_tracked_channel_out_of_tries_is_retried_when_the_chain_lists_it():
+    st = _settle_unknown({})
+    st[fd.KEY]["pending"][0].update(rec_tries=fd.RECOVER_MAX_TRIES, rec_at=NOW)
+    st[fd.KEY]["orphan_since"] = NOW
+    st[fd.KEY]["unknown_escrow"] = [[NOW, "testnet", "0.05", MINER, NOW, NOW + 900]]
+    rows = [{"channelId": CH2, "agent": ADDR, "miner": MINER, "escrow": str(5 * 10 ** 16), "openedAt": (NOW - 50) * 1000}]
+    cli = RecoverCLI(recover=_expired(CH2, 5 * 10 ** 16))
+    t1 = NOW + fd.RECOVER_RETRY_SEC + 60
+    step(st, cli, explorer=_ExplorerDown(), now=t1, own_channels_fn=_boom, chain_channels_fn=lambda a, w: rows)
+    assert len(cli.recover_calls) == 1 and CH2 not in [p["channel"] for p in st[fd.KEY]["pending"]]
