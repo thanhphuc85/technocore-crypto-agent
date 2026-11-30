@@ -1703,6 +1703,25 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                     if p["rec_tries"] >= RECOVER_MAX_TRIES:
                         alert(f"⚠️ FLOP direct: lấy lại escrow kênh {p['channel'][:18]}… thất bại {p['rec_tries']} lần "
                               f"({str(r.get('error'))[:100]}) — FLOP còn khoá; kiểm tay.")
+                elif act == "none" and p.get("error") and now - int(p.get("ts") or now) >= RECOVER_AFTER_SEC:
+                    # Chain (block đã chốt) KHÔNG có kênh này sau ≥ RECOVER_AFTER_SEC: giao dịch mở chưa từng vào chain
+                    # ("open submission outcome unknown"). Không khoá đồng nào -> bỏ theo dõi, gỡ chặn miner, trả phần
+                    # trần ngày. Trước đây nằm chờ MISSING_DROP_SEC (48 giờ) và chặn miner suốt thời gian đó (30/11
+                    # 5FhWcieM, kênh 0x940f3e1f…).
+                    _release_session_hold(ms, p)
+                    _mark_done(g, p["channel"])
+                    closed.add(p["channel"])
+                    st_s = dict(g.get("stats") or {})
+                    st_s["never_opened"] = int(st_s.get("never_opened") or 0) + 1
+                    g["stats"] = st_s
+                    today = time.strftime("%Y-%m-%d", time.gmtime(now))
+                    dd = g.get("day") if isinstance(g.get("day"), dict) else {}
+                    if (p.get("max_flop") and dd.get("day") == today
+                            and time.strftime("%Y-%m-%d", time.gmtime(int(p.get("ts") or 0))) == today):
+                        g["day"] = {"day": today, "escrow": round(max(0.0, float(dd.get("escrow") or 0)
+                                                                      - float(p["max_flop"])), 9)}
+                    log(f"[direct] kênh {p['channel'][:12]}… không có trên chain — giao dịch mở chưa vào chain, bỏ theo "
+                        f"dõi, gỡ chặn miner {str(p.get('miner') or '')[:8]}…")
                 else:
                     if act in ("closed", "none"):
                         p["chain_final"] = now     # đã đóng (trả hay hoàn: explorer phân xử) — khỏi đọc chain lại
