@@ -165,3 +165,22 @@ def test_dust_transfer_from_a_stranger_is_not_a_faucet_grant():
     st = {}
     out = sp.run(_doc(), st, DAY0 + 20 * 3600, get=lambda u: (500, None), post=None, txs_fn=lambda a: [dust])
     assert out != "already-granted" and not st.get("last_ok_ts")
+
+
+def test_grant_pending_then_429_counts_as_granted(monkeypatch):
+    # Testnet 30/11 07:04Z: faucet trả grant_pending (đang xếp hàng cấp) rồi 429 -> 10 FLOP về ví 07:05Z. Trước đây lịch
+    # coi là bị từ chối và xin lại (bị từ chối) mỗi giờ suốt 24 giờ.
+    monkeypatch.setattr(sp, "PAUSE_SEC", 0)
+    sent, st = [], {}
+    now = DAY0 + 20 * 3600
+    out = sp.run(_doc(), st, now, get=_get, sleep=lambda s: None, txs_fn=lambda a: [],
+                 post=_post([(503, {"reason": "grant_pending"}), (429, {})], sent))
+    assert out == "granted-queued:429" and len(sent) == 2 and sent[0]["nonce"] == sent[1]["nonce"]
+    assert st["last_ok_ts"] == now and st["next_ts"] == now + fac.DAY + 120 and "pending" not in st
+
+
+def test_plain_429_without_a_queued_grant_is_still_a_refusal(monkeypatch):
+    sent, st = [], {}
+    now = DAY0 + 20 * 3600
+    out = sp.run(_doc(), st, now, get=_get, sleep=lambda s: None, txs_fn=lambda a: [], post=_post([(429, {})], sent))
+    assert out == "refused:429:" and not st.get("last_ok_ts") and st["next_ts"] == now + 3600

@@ -122,6 +122,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         state["next_ts"] = now + CLOSED_WAIT
         return "no-signature" if left else "no-signature:file-exhausted"
     state["pending"] = c["nonce"]
+    queued = False
     for i in range(TRIES):
         try:
             st, body, hdr = post(f"{base}{path}", {"address": addr, "nonce": c["nonce"], "signature": c["signature"]})
@@ -137,6 +138,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             state["next_ts"] = int(now) + fac.DAY + 120
             state["last_tx"] = str(body.get("txHash") or "")[:80]
             return f"claimed:{state['last_tx'][:18]}"
+        queued = queued or reason == "grant_pending"
         if st >= 500 or st == 0 or reason in ("retry_later", "indexer_unavailable", "grant_pending", "faucet_busy"):
             log(f"[{i + 1}/{TRIES}] faucet bận ({st} {reason}) — chờ {PAUSE_SEC}s, giữ nguyên nonce")
             if i < TRIES - 1:
@@ -145,6 +147,14 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         # Kết quả cuối (4xx): nonce này xong; hẹn đúng giờ faucet báo, không có thì 1 giờ (429) hoặc 6 giờ.
         state.setdefault("used", []).append(c["nonce"])
         state.pop("pending", None)
+        if queued and st in (409, 429):
+            # Faucet đã NHẬN yêu cầu này (grant_pending: đang xếp hàng cấp) rồi chặn gửi lại: coi là ĐÃ NHẬN, xin lại sau
+            # 24 giờ. Testnet 30/11 07:04Z: grant_pending x3 rồi 429 -> 10 FLOP về ví 07:05Z, nhưng lịch coi là bị từ
+            # chối và sẽ xin lại (bị từ chối) mỗi giờ suốt 24 giờ.
+            state["last_ok_ts"] = int(now)
+            state["next_ts"] = int(now) + fac.DAY + 120
+            state["last_refusal"] = f"{st}:{reason} (sau grant_pending)"
+            return f"granted-queued:{st}"
         state["next_ts"] = now + (max(60, wait) if wait is not None else (3600 if st == 429 else fac.REFUSE_MIN))
         state["last_refusal"] = f"{st}:{reason}"
         return f"refused:{st}:{reason}"

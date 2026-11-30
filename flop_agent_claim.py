@@ -253,12 +253,23 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
             return done("sig-unsupported", retry=SIG_FAIL_PAUSE,
                         alert=("⚠️ Faucet testnet từ chối chữ ký của ví ed25519 (cả bản thô lẫn bản <Bytes>). "
                                "Agent tạm dừng xin 7 ngày; cần FLOP xác nhận faucet có nhận ví ed25519 không."))
-        if st >= 500 or st == 0 or reason in ("indexer_unavailable", "retry_later"):
+        if reason == "grant_pending":
+            rec["queued"] = nonce                                # faucet đã nhận nonce này, đang xếp hàng cấp
+        if st >= 500 or st == 0 or reason in ("indexer_unavailable", "retry_later", "grant_pending", "faucet_busy"):
             # Chưa có kết quả cuối -> GIỮ nonce (faucet hứa gửi lại cùng nonce không trả hai lần).
             return done(f"retry:{st}:{reason}",
                         retry=max(60, wait) if wait is not None else (300 if reason else NETWORK_RETRY))
         # 4xx khác / 429: kết quả cuối -> nonce mới lần sau; chờ đúng giờ faucet hẹn, không có thì ≥ 6 giờ.
         rec["nonce"] = None
+        if st in (409, 429) and rec.get("queued") == nonce:
+            # Faucet đã NHẬN nonce này (grant_pending) rồi chặn gửi lại: coi là ĐÃ NHẬN, xin lại sau 24 giờ. Testnet
+            # 30/11 07:04Z: grant_pending rồi 429 -> 10 FLOP về ví 07:05Z; trước đây coi là bị từ chối, xin lại mỗi giờ.
+            rec.pop("queued", None)
+            rec["last_ok_ts"] = now_i
+            rec.setdefault("claims", []).append({"ts": now_i, "amount": None, "tx": "", "tier": "queued"})
+            return done("claimed-queued", retry=DAY + 120,
+                        alert=f"✅ Faucet testnet: yêu cầu của ví {address[:8]}…{address[-4:]} đã vào hàng cấp "
+                              "(grant_pending) — coi là đã nhận, xin lại sau 24 giờ.")
         first = rec.get("refused_reason") != reason
         rec["refused_reason"] = reason
         msg = str(body.get("error") or "")[:160]
