@@ -3368,3 +3368,15 @@ def test_a_new_cli_image_clears_every_miner_failure_once():
     assert r["outcome"] == "opened" and st[fd.KEY]["image"] == fd.DEFAULT_IMAGE and any("image CLI mới" in m for m in logs)
     st[fd.KEY]["miners"][fd._mkey(MINER)].update(wait_until=NOW + 9999, fail_streak=2)
     assert step(st, CLI(), now=NOW + 120)["outcome"] == "backoff"                    # cùng image: không xoá nữa
+
+
+def test_channel_absent_on_chain_after_the_grace_is_dropped_and_frees_the_miner():
+    # 30/11 09:07Z: "open submission outcome unknown" (kênh 0x940f…) — chain không có kênh -> trước đây chặn miner 48 giờ.
+    st = _settle_unknown({})
+    t1 = NOW + fd.RECOVER_AFTER_SEC + 60
+    cli = RecoverCLI(recover={CH2: {"state": "none", "action": "none"}})
+    r = step(st, cli, explorer={}, now=t1)
+    g = st[fd.KEY]
+    assert len(cli.recover_calls) == 1 and fd._short(CH2) in g["done"] and g["stats"]["never_opened"] == 1
+    assert CH2 not in [p["channel"] for p in g["pending"]] and "unknown_until" not in mst(st)
+    assert r["outcome"] == "opened"                                            # miner dùng lại ngay
