@@ -6057,7 +6057,9 @@ def direct_session_step(state: dict, private_key, now: int) -> str:
             booked_fn=(lambda cid: _tm.direct_booked(cid)) if testnet else None, nonce_fn=nonce,
             rpc_ready_fn=rpc_ready if rpc_url else None, own_txs_fn=own_txs, miner_channels_fn=miner_channels,
             # Explorer sập: đọc thẳng chain (image CLI, không seed) để tìm kênh mồ côi và vẫn lấy lại escrow kênh lỗi.
-            chain_channels_fn=lambda a, wins: flop_direct.chain_own_channels(a, wins, network=network))
+            chain_channels_fn=lambda a, wins: flop_direct.chain_own_channels(a, wins, network=network),
+            # Trước mỗi phiên: endpoint miner còn trả lời info-proof (ready, đúng tài khoản/mạng/model) — không tốn FLOP.
+            ready_fn=lambda m: direct_miner_ready(m, testnet))
         direct_kv_persist(state, private_key)
         save_state({flop_direct.KEY: state.get(flop_direct.KEY)})
         global _DIRECT_LAST
@@ -6113,6 +6115,14 @@ _RUN_STARTED = None                  # main() đặt; ngoài main (thư viện/t
 def _mempool_blocked() -> bool:
     import token_manager
     return token_manager.testnet_enabled() and not MEMPOOL_TESTNET_ALLOWED
+
+
+def direct_miner_ready(m: dict, testnet: bool) -> str:
+    """Endpoint miner còn trả lời info-proof sẵn sàng, đúng tài khoản / model / genesis testnet ('' = ổn | lý do)."""
+    import flop_agent_claim
+    import flop_direct
+    return flop_direct.miner_ready(m["endpoint"], m["miner"], model=m.get("model") or "",
+                                   genesis=flop_agent_claim.DEFAULT_GENESIS if testnet else "")
 
 
 def direct_rpc_free_balance(call, addr):

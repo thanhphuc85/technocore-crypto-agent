@@ -167,3 +167,28 @@ def test_probe_runs_in_the_pinned_image_and_passes_endpoints_by_env(monkeypatch)
 def test_raw_ips_and_internal_names_are_never_probed():
     texts = [(1, f"{A} https://169.254.169.254 https://10.0.0.5:8443 https://box.internal https://printer.local")]
     assert ms.extract(texts) == {}
+
+
+def test_only_the_recent_window_counts():
+    # 30/11: 24 giờ trộn cả giai đoạn trước khi đổi runtime -> chỉ tính WINDOW_SEC (mặc định 3 giờ) gần nhất.
+    old = [ch(ms.WINDOW_SEC + 600 + 60 * i, agent=AGENTS[i % 4]) for i in range(8)]
+    st = ms.stats(old, NOW)
+    assert ms.WINDOW_SEC == 3 * 3600 and st["paid"] == 0 and st["channels"] == 0
+    assert ms.stats(good_rows(), NOW)["paid"] == 8
+    assert "3h" in ms._fmt_stats(ms.stats(good_rows(), NOW))
+
+
+def test_probe_runs_in_parallel_batches_within_the_timeout(monkeypatch):
+    seen = {}
+
+    class R:
+        returncode, stderr, stdout = 0, "", json.dumps({"done": True})
+
+    def runner(cmd, env, **kw):
+        seen.update(env=env, timeout=kw.get("timeout"))
+        return R()
+    monkeypatch.delenv("FLOP_DIRECT_CLI", raising=False)
+    eps = [f"https://m{i}.example.net" for i in range(100)]
+    ms.probe(eps, runner=runner)
+    assert seen["env"]["FLOP_SCOUT_MAX"] == str(ms.MAX_PROBES) and len(json.loads(seen["env"]["FLOP_SCOUT_ENDPOINTS"])) == 100
+    assert seen["timeout"] == 60 + 35 * 13                                    # 100 endpoint / 8 song song

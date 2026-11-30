@@ -1,14 +1,15 @@
 """Dò miner testnet mới cho đường direct — CHỈ ĐỌC và BÁO, không tự thêm vào FLOP_DIRECT_MINERS.
 
-Chạy mỗi ngày trên GitHub Actions (.github/workflows/miner_scout.yml). Không seed, không mở kênh, không tốn FLOP.
+Chạy mỗi 4 giờ trên GitHub Actions (.github/workflows/miner_scout.yml). Không seed, không mở kênh, không tốn FLOP.
 
 1. Tìm endpoint do operator tự đăng trong issue/bình luận gần đây của flop-labs/network (không có nguồn chính thức:
    /api/session-offers trống). Mỗi endpoint giữ kèm các địa chỉ SS58 nhắc CÙNG đoạn văn.
 2. Hỏi từng endpoint bằng tools/miner_probe.mjs (chạy trong image CLI ghim digest, dùng SDK của FLOP): chữ ký khoá
    phiên hợp lệ, đúng genesis testnet, tài khoản endpoint khai trùng một địa chỉ nhắc cùng đoạn, đúng Qwen3-8B, ready.
-3. Đọc kênh của tài khoản đó trên explorer: trong 24 giờ trả đều cho NHIỀU agent khác (không tính ví mình), tỉ lệ
+3. Đọc kênh của tài khoản đó trên explorer: trong WINDOW_SEC (mặc định 3 giờ) trả đều cho NHIỀU agent khác (không
+   tính ví mình), tỉ lệ
    PAID cao, kết cục gần nhất PAID, miner nhận ~85%, mọi kênh PAID đúng model.
-4. Miner ĐANG CÓ trong danh sách: báo cái nào 24 giờ không trả cho ai / đang hỏng.
+4. Miner ĐANG CÓ trong danh sách: báo cái nào trong cửa sổ đó không trả cho ai / đang hỏng.
 5. Có gì mới thì nhắn Telegram (cùng nội dung chỉ nhắc lại sau REPEAT_SEC); luôn ghi tóm tắt vào job summary.
 
 Nội dung issue là dữ liệu KHÔNG tin cậy: chỉ lấy địa chỉ SS58 hợp lệ (checksum) và URL https dạng host[:cổng];
@@ -40,13 +41,21 @@ QWEN3_8B = "2dc476dabd39fb86d216e04f3c50313a22fa9e5bfa65f8e236557c30ddfaba55"
 MODEL_SLUG = "qwen/qwen3-8b"
 UA = "technocore-miner-scout/1"
 PROBE_SCRIPT = Path(__file__).resolve().parent / "miner_probe.mjs"
+PROBE_PARALLEL = 8                # = số lời hỏi cùng lúc trong miner_probe.mjs
 LOOKBACK_DAYS = 4
 MAX_ISSUES = 60
-MAX_PROBES = 40
+MAX_PROBES = 120                  # 30/11: 108 endpoint trong issue, 40 thì bỏ sót phần lớn (thăm dò song song)
 DAY = 86400
-MIN_PAID_24H = 5
+# Cửa sổ chấm điểm: 24 giờ trộn cả giai đoạn trước một lần đổi runtime (30/11 nâng 1014042: không ứng viên nào đạt dù
+# nhiều miner đang trả đều) -> mặc định 3 giờ gần nhất (FLOP_SCOUT_WINDOW_H, 1..24).
+try:
+    WINDOW_SEC = int(max(1.0, min(24.0, float(os.environ.get("FLOP_SCOUT_WINDOW_H") or 3))) * 3600)
+except ValueError:
+    WINDOW_SEC = 3 * 3600
+WINDOW_LABEL = f"{WINDOW_SEC // 3600}h"
+MIN_PAID_24H = 5                  # số phiên PAID tối thiểu TRONG CỬA SỔ (tên giữ cho tương thích)
 MIN_AGENTS_24H = 3
-MIN_PAID_RATIO = 0.8
+MIN_PAID_RATIO = 0.6              # 30/11: tỉ lệ thành công trung vị toàn mạng ~33%; miner tốt nhất ~65-90%
 MINER_SHARE = 0.85
 REPEAT_SEC = 3 * DAY
 STATE_FILE = Path(os.environ.get("FLOP_SCOUT_STATE") or "scout_state.json")
@@ -141,12 +150,13 @@ def probe(endpoints, runner=subprocess.run) -> dict:
     eps = list(endpoints)[:MAX_PROBES]
     if not eps:
         return {}
-    env = dict(os.environ, FLOP_SCOUT_ENDPOINTS=json.dumps(eps), FLOP_SCOUT_GENESIS=GENESIS)
-    cmd = fd.recover_command(["FLOP_SCOUT_ENDPOINTS", "FLOP_SCOUT_GENESIS"])
+    env = dict(os.environ, FLOP_SCOUT_ENDPOINTS=json.dumps(eps), FLOP_SCOUT_GENESIS=GENESIS,
+               FLOP_SCOUT_MAX=str(MAX_PROBES))
+    cmd = fd.recover_command(["FLOP_SCOUT_ENDPOINTS", "FLOP_SCOUT_GENESIS", "FLOP_SCOUT_MAX"])
     if cmd is None:
         raise RuntimeError("cần image Docker của CLI (FLOP_DIRECT_CLI đang đặt)")
     res = runner(cmd + ["--input-type=module", "-e", PROBE_SCRIPT.read_text(encoding="utf-8")], env=env,
-                 capture_output=True, text=True, timeout=60 + 35 * len(eps))
+                 capture_output=True, text=True, timeout=60 + 35 * -(-len(eps) // PROBE_PARALLEL))
     out = {}
     for line in (res.stdout or "").splitlines():
         try:
@@ -185,12 +195,12 @@ def explorer_channels(miner: str, get=requests.get, sleep=time.sleep):
 
 
 def stats(rows, now: float, self_pub: str = "") -> dict:
-    """Số liệu 24 giờ của một miner từ kênh explorer (mọi agent)."""
+    """Số liệu trong WINDOW_SEC của một miner từ kênh explorer (mọi agent)."""
     now = int(now)
     day = []
     for r in rows or []:
         try:
-            if now - int(r.get("openedAt")) // 1000 <= DAY:
+            if now - int(r.get("openedAt")) // 1000 <= WINDOW_SEC:
                 day.append(r)
         except (TypeError, ValueError, AttributeError):
             continue
@@ -226,7 +236,7 @@ def qualifies(pr: dict, st: dict) -> list:
         why.append("explorer không đọc được")
         return why
     if st["paid"] < MIN_PAID_24H:
-        why.append(f"chỉ {st['paid']} phiên PAID/24h")
+        why.append(f"chỉ {st['paid']} phiên PAID/{WINDOW_LABEL}")
     if st["agents"] < MIN_AGENTS_24H:
         why.append(f"chỉ {st['agents']} agent khác trả")
     if st["ratio"] < MIN_PAID_RATIO:
@@ -287,7 +297,7 @@ def _fmt_stats(st) -> str:
     if not st:
         return "không đọc được explorer"
     share = f", miner nhận {st['share']:.0%}" if st.get("share") is not None else ""
-    return f"24h: {st['paid']}/{st['channels']} phiên PAID, {st['agents']} agent khác trả{share}"
+    return f"{WINDOW_LABEL}: {st['paid']}/{st['channels']} phiên PAID, {st['agents']} agent khác trả{share}"
 
 
 def message(rep: dict) -> str:
@@ -300,7 +310,7 @@ def message(rep: dict) -> str:
                       f"  dòng thêm: {c['miner']} {c['endpoint']} {MODEL_SLUG}"]
         lines.append("Muốn thêm: nhắn Claude \"thêm <8 ký tự đầu>\". Endpoint là do operator tự đăng (không chính thức).")
     if rep["dead"]:
-        lines.append(f"⚠️ Miner trong danh sách không trả 24h / đang hỏng ({len(rep['dead'])}):")
+        lines.append(f"⚠️ Miner trong danh sách không trả {WINDOW_LABEL} / đang hỏng ({len(rep['dead'])}):")
         for d in rep["dead"]:
             lines.append(f"• {d['miner'][:8]}… {d['endpoint']} — {_fmt_stats(d['stats'])}")
     return "\n".join(lines)

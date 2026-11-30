@@ -8,7 +8,7 @@
 // khoá phiên trên đúng thử thách + genesis testnet + tài khoản + model mà endpoint tự khai.
 // KHÔNG mở kênh, KHÔNG ký giao dịch, KHÔNG cần seed: chỉ đọc.
 //
-// Env: FLOP_SCOUT_ENDPOINTS (JSON mảng URL https, tối đa 40), FLOP_SCOUT_GENESIS (0x…64 hex),
+// Env: FLOP_SCOUT_ENDPOINTS (JSON mảng URL https, tối đa FLOP_SCOUT_MAX, mặc định 40, trần 200), FLOP_SCOUT_GENESIS,
 //      FLOP_SCOUT_DRY=1 (chỉ kiểm image có đủ hàm SDK, không gọi mạng).
 // Ra: mỗi endpoint một dòng JSON {endpoint, ok, account, genesis, model_hash, slug, ready, image, error?};
 //     dòng cuối {"done": true}.
@@ -55,9 +55,13 @@ if (env.FLOP_SCOUT_DRY === "1") {
 const gen = bare(env.FLOP_SCOUT_GENESIS);
 let list = [];
 try { list = JSON.parse(env.FLOP_SCOUT_ENDPOINTS || "[]"); } catch { list = []; }
-list = [...new Set(list.filter((u) => typeof u === "string" && /^https:\/\/[a-z0-9.-]+(:[0-9]{2,5})?$/.test(u)))].slice(0, 40);
+const maxN = Math.max(1, Math.min(200, Number(env.FLOP_SCOUT_MAX || 40)));
+list = [...new Set(list.filter((u) => typeof u === "string" && /^https:\/\/[a-z0-9.-]+(:[0-9]{2,5})?$/.test(u)))].slice(0, maxN);
 
-for (const ep of list) {
+// 8 endpoint cùng lúc (mỗi cái tối đa 30 s): 120 endpoint ~ 8 phút thay vì ~1 giờ nếu hỏi lần lượt.
+const queue = [...list];
+const worker = async () => { for (let ep = queue.shift(); ep; ep = queue.shift()) await probeOne(ep); };
+async function probeOne(ep) {
   const challenge = randomBytes(32);
   try {
     const p = await withTimeout(ma.fetchSessionInfoProof(ep, challenge), 30_000);
@@ -78,5 +82,6 @@ for (const ep of list) {
     out({ endpoint: ep, ok: false, error: String((e && e.message) || e).slice(0, 120) });
   }
 }
+await Promise.all(Array.from({ length: Math.min(8, list.length) }, worker));
 out({ done: true });
 process.exit(0);
