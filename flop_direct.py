@@ -722,7 +722,7 @@ def pace_limit(cfg: dict, now: int, salt: str = "") -> tuple[float, bool]:
 
 _DURABLE_TOP = ("day", "unknown_until", "wait_until", "wait_why", "prompt_idx", "miner_idx", "gnpt", "stats",
                 "last_attempt", "orphan_since", "orphan_last", "done", "unknown_escrow", "attempt", "rev",
-                "chain_scan_at", "chain_closed", "runtime_old_alerted")
+                "chain_scan_at", "chain_closed", "runtime_old_alerted", "image")
 _DURABLE_MINER = ("unknown_until", "wait_until", "wait_why", "cap", "sessions", "unknown_nonce", "unknown_since",
                   "unknown_escrow", "unknown_day", "fail_streak", "probe_at", "last_used", "health", "own_ok",
                   "own_fail")
@@ -1320,6 +1320,23 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
         if str(st_m.get("wait_why") or "") == "RUNTIME_INCOMPATIBLE":
             for f in ("wait_until", "wait_why", "fail_streak", "own_fail"):
                 st_m.pop(f, None)
+    # Image CLI ĐỔI: lỗi phiên trước đó có thể do client cũ (30/11: v0.1.538 không nhận runtime 1014042, agent ghi
+    # "session failed" cho từng miner và cho nghỉ tới 4 giờ, lý do lưu không phải RUNTIME_INCOMPATIBLE) -> xoá chuỗi lỗi /
+    # nghỉ của MỌI miner một lần, thử lại bằng client mới. Khoản giữ "không rõ kết quả" (escrow có thể đang khoá) giữ nguyên.
+    image_now = _env("FLOP_DIRECT_IMAGE") or DEFAULT_IMAGE
+    if g.get("image") != image_now:
+        cleared = 0
+        for st_m in ms.values():
+            if st_m.get("fail_streak") or st_m.get("wait_until"):
+                cleared += 1
+            for f in ("wait_until", "wait_why", "fail_streak", "own_fail"):
+                st_m.pop(f, None)
+        g.pop("wait_until", None)
+        g.pop("wait_why", None)
+        g["image"] = image_now
+        if cleared:
+            log(f"[direct] image CLI mới ({image_now.split('@')[0].rsplit(':', 1)[-1]}) — xoá lịch sử lỗi của {cleared} "
+                "miner, thử lại bằng client mới")
     to_finalize = []
     to_recover = []
     # Lượt TRƯỚC bị giết giữa một phiên (mốc `attempt` lưu trước khi gọi CLI vẫn còn): không biết kênh đã mở chưa.
