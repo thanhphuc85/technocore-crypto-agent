@@ -1,11 +1,11 @@
 name: miner-scout
 
-# Mỗi ngày: dò miner testnet mới (endpoint do operator tự đăng trong issue flop-labs/network), kiểm chữ ký info-proof
+# Mỗi 4 giờ: dò miner testnet mới (endpoint do operator tự đăng trong issue flop-labs/network), kiểm chữ ký info-proof
 # bằng SDK trong image CLI ghim digest + số liệu kênh trên explorer, rồi BÁO qua Telegram. Chỉ đọc: KHÔNG seed, KHÔNG
 # mở kênh, KHÔNG tự sửa FLOP_DIRECT_MINERS (thêm miner vẫn do người duyệt). Xem tools/miner_scout.py.
 on:
   schedule:
-    - cron: '23 2 * * *'     # 02:23Z mỗi ngày (lệch giờ chẵn — giờ chẵn GitHub hay dồn lịch)
+    - cron: '23 */4 * * *'   # mỗi 4 giờ, phút 23 (lệch giờ chẵn — giờ chẵn GitHub hay dồn lịch)
   workflow_dispatch:
 
 permissions:

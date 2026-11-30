@@ -3394,3 +3394,48 @@ def test_cli_timeout_keeps_and_logs_what_the_cli_printed(monkeypatch):
     logs = []
     step({}, CLI(session=(None, "", "waiting for miner ack\nturn 0 timed out after 60002ms")), log=logs.append)
     assert any("quá" in m and "turn 0 timed out" in m for m in logs)
+
+
+# --- kiểm miner sẵn sàng trước phiên (miner_ready) -------------------------------------------------------------
+
+GEN = "0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800"
+
+
+def _proof(miner=MINER, ready=True, gen=GEN, model="Qwen/Qwen3-8B"):
+    return {"ready": ready, "account_id": "0x" + fg.account_pubkey(miner).hex(), "genesis_hash": gen,
+            "model_identity": {"registry_model": model}}
+
+
+def test_miner_ready_checks_ready_account_network_and_model():
+    seen = []
+
+    def post(url, body, timeout):
+        seen.append((url, json.loads(body)))
+        return 200, _proof()
+    assert fd.miner_ready("https://m.example", MINER, model="qwen/qwen3-8b", genesis=GEN, post=post) == ""
+    assert seen[0][0] == "https://m.example/session/info-proof" and len(seen[0][1]["challenge"]) == 64
+    cases = [((200, _proof(ready=False)), "ready"), ((200, _proof(miner=OTHER)), "tài khoản"),
+             ((200, _proof(gen="0x" + "11" * 32)), "genesis"), ((200, _proof(model="Qwen/Qwen3-4B")), "Qwen3-4B"),
+             ((502, None), "HTTP 502")]
+    for ans, why in cases:
+        assert why in fd.miner_ready("https://m.example", MINER, model="qwen/qwen3-8b", genesis=GEN,
+                                     post=lambda u, b, t, a=ans: a)
+
+    def boom(url, body, timeout):
+        raise TimeoutError("slow")
+    assert "không trả lời" in fd.miner_ready("https://m.example", MINER, post=boom)
+
+
+def test_a_miner_that_is_not_ready_is_skipped_without_a_session_or_a_fail_streak(monkeypatch, three_miners):
+    monkeypatch.setenv("FLOP_DIRECT_MAX_PER_RUN", "1")
+    cli, logs = MultiCLI(), []
+    asked = []
+
+    def ready(m):
+        asked.append(m["miner"])
+        return "miner báo chưa ready" if m["miner"] == MINER else ""
+    st = {}
+    r = step(st, cli, offers_fn=_offers_for(MINER, M2, M3), ready_fn=ready, log=logs.append)
+    assert r["outcome"] == "opened" and MINER not in cli.miners() and len(cli.sessions()) == 1
+    assert asked[0] == MINER and any("bỏ qua miner" in m for m in logs)
+    assert mst(st)["wait_why"] == "not ready" and not mst(st).get("fail_streak")

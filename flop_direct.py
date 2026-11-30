@@ -136,6 +136,11 @@ UNKNOWN_HOLD_SEC = 6 * 3600        # không rõ kết quả (CLI bị ngắt): k
 # 15 phút dư nhiều lần. Testnet 27/11: "open submission outcome unknown" mà nonce không đổi -> 2 miner bị giữ 6h vô ích.
 NONCE_RELEASE_SEC = 900
 UNSUPPORTED_BACKOFF_SEC = 24 * 3600
+# Kiểm miner SẴN SÀNG ngay trước phiên (POST <endpoint>/session/info-proof như SDK, không ký, không tốn FLOP): miner
+# không trả lời / chưa ready / sai tài khoản / sai genesis / sai model thì bỏ qua lượt này, thử miner khác, kiểm lại
+# sau chừng này — thay vì mất trọn một phiên ~13 phút (30/11: phiên hỏng chiếm cả lượt).
+NOT_READY_BACKOFF_SEC = 1800
+READY_TIMEOUT_SEC = 20
 # CLI/SDK cũ hơn runtime chain ("Unsupported runtime spec version"): lỗi PHÍA MÌNH, không phải miner -> nghỉ chung (không
 # chặn từng miner), báo một lần mỗi image. Ngắn hơn UNSUPPORTED_BACKOFF_SEC: thường chỉ cần đổi image là chạy lại.
 RUNTIME_OLD_BACKOFF_SEC = 3600
@@ -624,6 +629,46 @@ def _run(cmd, env_extra, timeout):
         return None, _text(e.stdout), _text(e.stderr)
     except FileNotFoundError as e:
         return 127, "", f'{{"ok":false,"code":"CLI_NOT_FOUND","message":"{type(e).__name__}"}}'
+
+
+def miner_ready(endpoint: str, miner: str, *, model: str = "", genesis: str = "", post=None,
+                timeout: float = READY_TIMEOUT_SEC) -> str:
+    """'' nếu endpoint miner trả lời info-proof ĐÚNG như SDK đòi: HTTP 200 JSON, ready=true, account_id = khoá của
+    `miner`, genesis_hash = `genesis` (nếu cho), registry_model = `model` (nếu cho, không phân biệt hoa thường); không thì
+    lý do ngắn. Không theo redirect (SDK cũng redirect=error). Chỉ đọc — không ký, không mở kênh."""
+    import urllib.error
+    import urllib.request
+
+    body = json.dumps({"challenge": secrets.token_hex(32)}).encode()
+    try:
+        if post is not None:
+            status, d = post(f"{endpoint}/session/info-proof", body, timeout)
+        else:
+            class _NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, *a, **k):
+                    return None
+            req = urllib.request.Request(f"{endpoint}/session/info-proof", data=body, method="POST",
+                                         headers={"content-type": "application/json", "user-agent": "flop-direct"})
+            with urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout) as r:
+                status, d = r.status, json.loads(r.read(64 * 1024).decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        return f"info-proof HTTP {e.code}"
+    except Exception as e:
+        return f"info-proof không trả lời ({type(e).__name__})"
+    if status != 200 or not isinstance(d, dict):
+        return f"info-proof HTTP {status}"
+    if d.get("ready") is not True:
+        return "miner báo chưa ready"
+    pk = fg.account_pubkey(miner)
+    if pk is None or str(d.get("account_id") or "").lower().removeprefix("0x") != pk.hex():
+        return "endpoint không phải tài khoản miner đã khai"
+    if genesis and str(d.get("genesis_hash") or "").lower().removeprefix("0x") != genesis.lower().removeprefix("0x"):
+        return "endpoint ở mạng khác (genesis lệch)"
+    got = str(((d.get("model_identity") or {}) if isinstance(d.get("model_identity"), dict) else {})
+              .get("registry_model") or "")
+    if model and got and got.lower() != model.lower():
+        return f"miner đang chạy model {got[:40]}"
+    return ""
 
 
 def _text(v) -> str:
@@ -1259,7 +1304,7 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
              clock=time.time, offers_fn=None, price_fn=None, miner_cap_fn=None, balance_fn=None,
              indexer_url=None, own_channels_fn=None, checkpoint=None, spend_room=None, booked_fn=None,
              nonce_fn=None, rpc_ready_fn=None, own_txs_fn=None, miner_channels_fn=None,
-             chain_channels_fn=None) -> dict:
+             chain_channels_fn=None, ready_fn=None) -> dict:
     """Một nhịp mua trực tiếp: tối đa FLOP_DIRECT_MAX_PER_RUN phiên, xoay vòng các miner. Trả {"outcome", ...};
     KHÔNG ném lỗi. `book_fn(amount, channel_id, model, escrow=)` ghi sổ (None = chạy tập devnet, không ghi).
     `fetch_channel(channel_id)` -> dict explorer | None. `offers_fn(miner, model_hash)` -> các dòng
@@ -1296,6 +1341,9 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
     khi EXPLORER LỖI: (a) tìm kênh mồ côi thay explorer (tối đa mỗi CHAIN_SCAN_SEC); (b) kênh LỖI đã biết id mà explorer
     không đọc được vẫn được đưa đi lấy lại escrow (flop_recover.mjs tự đọc kênh ở block đã chốt, chain tự kiểm hạn).
     Giao dịch hoàn tiền thành công (có tx + số hoàn) -> coi là ĐÃ HOÀN ngay, không chờ explorer.
+
+    `ready_fn(miner)` -> '' khi endpoint miner trả lời info-proof sẵn sàng (miner_ready) | lý do: gọi ngay trước mỗi
+    phiên; không sẵn sàng thì bỏ qua miner đó NOT_READY_BACKOFF_SEC (không tính là lỗi phiên), thử miner kế.
 
     `nonce_fn(address)` -> nonce ví trên chain | None. Đọc lúc bắt đầu mỗi phiên; khoản giữ "không rõ kết quả" được gỡ
     sớm (NONCE_RELEASE_SEC) khi nonce vẫn y nguyên = chain chứng minh không giao dịch nào của ví đã được ghi.
@@ -1978,6 +2026,17 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
             if pick is None:
                 break
             m, st = pick, mstate(pick)
+            if ready_fn is not None and m.get("endpoint"):
+                try:
+                    nr = ready_fn(m)
+                except Exception as e:
+                    nr = f"kiểm sẵn sàng lỗi ({type(e).__name__})"
+                if nr:
+                    st.update(wait_until=now + NOT_READY_BACKOFF_SEC, wait_why="not ready")
+                    log(f"[direct] bỏ qua miner {m['miner'][:8]}… — {nr}; thử miner khác, kiểm lại sau "
+                        f"{NOT_READY_BACKOFF_SEC // 60} phút")
+                    last = ("not_ready", f"miner {m['miner'][:8]}…: {nr}")
+                    continue
             # Escrow: cố định (FLOP_DIRECT_MAX_FLOP) hoặc theo offer miner công bố. Chế độ offer mà miner không có
             # offer -> không gọi CLI (khỏi kéo image + mở kết nối chain chỉ để nhận "no live signed offer").
             max_flop, tokens, plan = cfg["max_flop"], cfg["max_tokens"], None
