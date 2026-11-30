@@ -226,3 +226,18 @@ def test_dust_transfer_after_a_502_is_not_taken_as_the_grant():
             "params": [{"Id": ADDR}, "1,000,000,000,000,000"], "success": True, "timestamp": str(int((NOW + 60) * 1000))}
     rec2, out2, _ = fac.run_step(rec, KEY, ADDR, NOW + 1000, _get(), _post([_retry502()], []), grants_fn=lambda a: [dust])
     assert out2 != "claimed-onchain" and not rec2.get("last_ok_ts")
+
+
+def test_grant_pending_then_429_on_the_same_nonce_counts_as_claimed():
+    sent = []
+    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([(503, {"reason": "grant_pending"}, None)], sent))
+    assert out.startswith("retry:503:grant_pending") and rec["nonce"] and rec["queued"] == rec["nonce"]
+    nonce = rec["nonce"]
+    rec2, out2, alert = fac.run_step(rec, KEY, ADDR, NOW + 600, _get(), _post([(429, {}, None)], sent))
+    assert out2 == "claimed-queued" and sent[1][1]["nonce"] == nonce and rec2["last_ok_ts"] == int(NOW + 600)
+    assert rec2["next_ts"] == int(NOW + 600) + fac.DAY + 120 and "grant_pending" in alert
+
+
+def test_429_on_a_fresh_nonce_is_still_a_refusal():
+    rec, out, _ = fac.run_step({"queued": "123"}, KEY, ADDR, NOW, _get(), _post([(429, {}, None)], []))
+    assert out == "refused:429:" and not rec.get("last_ok_ts")
