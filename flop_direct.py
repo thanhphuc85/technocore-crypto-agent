@@ -611,7 +611,7 @@ def _run(cmd, env_extra, timeout):
         p = subprocess.run(cmd, env=_child_env(env_extra), capture_output=True, text=True,
                            timeout=timeout)
         return p.returncode, p.stdout or "", p.stderr or ""
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as e:
         # Giết tiến trình `docker run` KHÔNG dừng container: phiên chạy tiếp và có thể mở/settle kênh mà agent đã
         # coi là "không rõ kết quả". Dừng hẳn container theo tên.
         if cmd and os.path.basename(str(cmd[0])).startswith("docker") and "--name" in cmd:
@@ -620,9 +620,23 @@ def _run(cmd, env_extra, timeout):
                                timeout=30, check=False)
             except (subprocess.TimeoutExpired, OSError):
                 pass
-        return None, "", ""
+        # GIỮ phần đầu ra CLI đã in trước khi bị ngắt (30/11: mọi phiên "quá 780s" mà không biết CLI kẹt ở bước nào).
+        return None, _text(e.stdout), _text(e.stderr)
     except FileNotFoundError as e:
         return 127, "", f'{{"ok":false,"code":"CLI_NOT_FOUND","message":"{type(e).__name__}"}}'
+
+
+def _text(v) -> str:
+    """bytes | str | None -> str (TimeoutExpired giữ đầu ra dở dang dạng bytes kể cả khi text=True)."""
+    if v is None:
+        return ""
+    return v.decode("utf-8", "replace") if isinstance(v, (bytes, bytearray)) else str(v)
+
+
+def _tail(text: str, n: int = 240) -> str:
+    """Vài dòng cuối có nội dung của đầu ra CLI, gộp một dòng, tối đa n ký tự."""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    return " ⏎ ".join(lines[-3:])[-n:]
 
 
 def last_json(text: str):
@@ -2182,7 +2196,8 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
             # thành công -> phiên sau gửi LẠI cùng đề, prompt_hash trùng trên chain (tín hiệu lặp việc).
             g["prompt_idx"] = int(g.get("prompt_idx") or 0) + 1
             if rc is None:
-                log(f"[direct] phiên với miner {m['miner'][:8]}… quá {sess_timeout}s, bị ngắt — không rõ kết quả")
+                log(f"[direct] phiên với miner {m['miner'][:8]}… quá {sess_timeout}s, bị ngắt — không rõ kết quả"
+                    + (f" | CLI in cuối: {_tail(se) or _tail(so)}" if (se or so) else " | CLI không in gì"))
                 st["unknown_until"] = now + UNKNOWN_HOLD_SEC
                 _note_unknown(st, now, pre_nonce, max_flop, day)
                 _mark_orphan(g, now, network, max_flop, **orphan_kw)

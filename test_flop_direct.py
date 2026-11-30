@@ -3380,3 +3380,17 @@ def test_channel_absent_on_chain_after_the_grace_is_dropped_and_frees_the_miner(
     assert len(cli.recover_calls) == 1 and fd._short(CH2) in g["done"] and g["stats"]["never_opened"] == 1
     assert CH2 not in [p["channel"] for p in g["pending"]] and "unknown_until" not in mst(st)
     assert r["outcome"] == "opened"                                            # miner dùng lại ngay
+
+
+def test_cli_timeout_keeps_and_logs_what_the_cli_printed(monkeypatch):
+    # 30/11: mọi phiên "quá 780s" mà agent vứt hết đầu ra CLI -> không chẩn đoán được.
+    import subprocess
+
+    def boom(*a, **kw):
+        raise subprocess.TimeoutExpired(cmd="flop", timeout=1, output=b"", stderr=b"opening channel\nturn 0 timed out after 60002ms\n")
+    monkeypatch.setattr(fd.subprocess, "run", boom)
+    rc, so, se = fd._run(["flop", "session", "run"], {}, 1)
+    assert rc is None and "turn 0 timed out" in se
+    logs = []
+    step({}, CLI(session=(None, "", "waiting for miner ack\nturn 0 timed out after 60002ms")), log=logs.append)
+    assert any("quá" in m and "turn 0 timed out" in m for m in logs)
