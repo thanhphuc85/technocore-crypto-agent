@@ -124,6 +124,15 @@ OWN_HISTORY_SEC = 24 * 3600
 # Bậc = floor(10 x (PAID+1)/(kết cục+2)) — làm trơn để miner ít mẫu không nhảy lên đầu chỉ nhờ 1/1.
 HEALTH_RATE_SEC = 6 * 3600
 HEALTH_RATE_MIN = 4
+# Trộn thêm KẾT CỤC CỦA CHÍNH VÍ với từng miner (PAID / hoàn tiền, OWN_HISTORY_SEC gần nhất): 01/12 edge-35 đạt 65%
+# trên toàn mạng nhưng hỏng 0/2 với ví. Bậc cuối = (1-OWN_WEIGHT) x bậc toàn mạng + OWN_WEIGHT x bậc của ví (không có
+# lịch sử -> trung tính 5). Giữ tối đa OWN_HIST_KEEP kết cục mỗi miner.
+OWN_WEIGHT = 0.3
+OWN_HIST_KEEP = 20
+# Trạng thái miner trên explorer (/api/miners/<địa chỉ>): chỉ phạt các trạng thái HỎNG RÕ RÀNG (blacklisted, không
+# active, không còn online). KHÔNG phạt theo phiên bản worker hay "available": 01/12 miner08/miner02 (0-1% PAID) vẫn
+# báo available + 0.1.544, còn edge-12 (77%, tốt nhất) chạy 0.1.537.
+_MINER_OK_AVAIL = ("available", "online")
 # Luân phiên các miner "đang trả" có KẾT CỤC GẦN NHẤT (kênh của bất kỳ agent nào) là PAID và ví mình không đang
 # lỗi liên tiếp với miner đó: miner lâu chưa dùng nhất trước. Trước đây chỉ luân phiên miner có PAID trong 1 giờ ->
 # miner khoẻ nhưng tạm ít khách (28/11: 5EfSPZVx, 5DZg2SeJ) bị loại, mọi phiên lại dồn vào một miner.
@@ -830,7 +839,7 @@ _DURABLE_TOP = ("day", "unknown_until", "wait_until", "wait_why", "prompt_idx", 
                 "chain_scan_at", "chain_closed", "runtime_old_alerted", "image", "min_escrow_alerted")
 _DURABLE_MINER = ("unknown_until", "wait_until", "wait_why", "cap", "sessions", "unknown_nonce", "unknown_since",
                   "unknown_escrow", "unknown_day", "fail_streak", "probe_at", "last_used", "health", "own_ok",
-                  "own_fail", "rate")
+                  "own_fail", "rate", "own_hist")
 _PENDING_CORE = ("channel", "ts", "network", "miner", "error", "alerted", "force", "fin_tries", "fin_at", "fin_tx",
                  "fin_alerted", "max_flop", "rec_at", "rec_tries", "rec_tx", "hold", "chain_final")
 _PENDING_LEARN = ("model", "model_hash", "ptok", "completion_tokens")
@@ -844,7 +853,7 @@ def durable_view(g: dict, level: int = 0) -> dict:
     (kênh lỗi luôn giữ — chúng chặn miner đang có thể khoá FLOP), mỗi mức bỏ thêm 5."""
     g = g if isinstance(g, dict) else {}
     out = {k: g[k] for k in _DURABLE_TOP if k in g and not (level >= 1 and k == "stats")}
-    out["miners"] = {k: {f: v[f] for f in _DURABLE_MINER if f in v and not (level >= 1 and f in ("health", "rate"))}
+    out["miners"] = {k: {f: v[f] for f in _DURABLE_MINER if f in v and not (level >= 1 and f in ("health", "rate", "own_hist"))}
                      for k, v in (g.get("miners") or {}).items() if isinstance(v, dict)}
     out["miners"] = {k: v for k, v in out["miners"].items() if v}
     fields = _PENDING_CORE + (() if level >= 1 else _PENDING_LEARN)
@@ -1184,6 +1193,38 @@ def miner_paid_rate(rows, now: int, max_escrow=None) -> tuple:
     return count(False)
 
 
+def own_note(ms: dict, miner, ok: bool, ts: int) -> None:
+    """Ghi một kết cục kênh của CHÍNH VÍ với miner (True = PAID, False = hoàn tiền)."""
+    if not miner or not isinstance(ms, dict):
+        return
+    st = ms.setdefault(_mkey(miner), {})
+    if not isinstance(st, dict):
+        return
+    hist = [h for h in (st.get("own_hist") or []) if isinstance(h, list) and len(h) == 2]
+    st["own_hist"] = (hist + [[int(ts), 1 if ok else 0]])[-OWN_HIST_KEEP:]
+
+
+def own_rate(st: dict, now: int) -> tuple:
+    """(PAID, kết cục) của chính ví với miner trong OWN_HISTORY_SEC."""
+    hist = [h for h in ((st or {}).get("own_hist") or []) if isinstance(h, list) and len(h) == 2]
+    recent = [h for h in hist if 0 <= now - int(h[0] or 0) <= OWN_HISTORY_SEC]
+    return sum(1 for h in recent if h[1]), len(recent)
+
+
+def miner_status_bad(info) -> str:
+    """Lý do miner HỎNG RÕ RÀNG theo explorer (/api/miners/<addr>), hoặc ''. Không có dữ liệu -> ''."""
+    if not isinstance(info, dict):
+        return ""
+    if info.get("blacklisted") is True:
+        return "blacklisted"
+    if info.get("isActive") is False:
+        return "không active"
+    av = info.get("availability")
+    if isinstance(av, str) and av and av.lower() not in _MINER_OK_AVAIL:
+        return f"availability={av[:20]}"
+    return ""
+
+
 def rate_tier(rate) -> int:
     """Bậc 0..10 từ (PAID, kết cục) đã làm trơn; không có dữ liệu -> 5 (trung tính)."""
     try:
@@ -1387,6 +1428,7 @@ def _close_refunded(g: dict, ms: dict, p: dict, now: int, escrow=None) -> None:
     st["refunded"] = int(st.get("refunded") or 0) + 1
     g["stats"] = st
     _release_session_hold(ms, p)
+    own_note(ms, p.get("miner"), False, now)
     _mark_done(g, p["channel"])
     today = time.strftime("%Y-%m-%d", time.gmtime(now))
     dd = g.get("day") if isinstance(g.get("day"), dict) else {}
@@ -1404,7 +1446,7 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
              clock=time.time, offers_fn=None, price_fn=None, miner_cap_fn=None, balance_fn=None,
              indexer_url=None, own_channels_fn=None, checkpoint=None, spend_room=None, booked_fn=None,
              nonce_fn=None, rpc_ready_fn=None, own_txs_fn=None, miner_channels_fn=None,
-             chain_channels_fn=None, ready_fn=None) -> dict:
+             chain_channels_fn=None, ready_fn=None, miner_info_fn=None) -> dict:
     """Một nhịp mua trực tiếp: tối đa FLOP_DIRECT_MAX_PER_RUN phiên, xoay vòng các miner. Trả {"outcome", ...};
     KHÔNG ném lỗi. `book_fn(amount, channel_id, model, escrow=)` ghi sổ (None = chạy tập devnet, không ghi).
     `fetch_channel(channel_id)` -> dict explorer | None. `offers_fn(miner, model_hash)` -> các dòng
@@ -1727,6 +1769,7 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
             g["stats"] = st
             _learn(g, ms, p, info)
             _release_session_hold(ms, p)
+            own_note(ms, p.get("miner"), True, now)
             _mark_done(g, p["channel"])
             log(f"[direct] kênh {p['channel'][:12]}… đã settle đứng tên ví mình: {float(amount):.6g} FLOP"
                 + ("" if book_fn else " (" + network + ", không ghi sổ)"))
@@ -2084,17 +2127,39 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
     if len(rr) > 1 and miner_channels_fn is not None and _health_on():
         _rank = {"ok": 0, "unknown": 1, "new": 1, "stale": 2}
         def _tier(st_m):
-            # Tỉ lệ PAID đã lưu (đọc lượt này, hoặc lượt trước khi explorer sập, còn trong HEALTH_CACHE_SEC).
+            # Tỉ lệ PAID đã lưu (đọc lượt này, hoặc lượt trước khi explorer sập, còn trong HEALTH_CACHE_SEC), trộn với
+            # kết cục của chính ví (OWN_WEIGHT).
             r = st_m.get("rate")
             try:
                 fresh = 0 <= now - int(r[2]) <= HEALTH_CACHE_SEC
             except (TypeError, ValueError, IndexError):
                 fresh = False
-            return rate_tier(r) if fresh else 5
+            net = rate_tier(r) if fresh else 5
+            own = rate_tier(own_rate(st_m, now))
+            return round((1 - OWN_WEIGHT) * net + OWN_WEIGHT * own, 2)
+
+        _status = {}
+
+        def _bad(m):
+            # Trạng thái explorer của miner, MỘT lần mỗi lượt; explorer sập thì không chấm.
+            k = _mkey(m["miner"])
+            if k not in _status:
+                info = None
+                if miner_info_fn is not None and not _explorer["down"]:
+                    try:
+                        info = miner_info_fn(m["miner"])
+                    except Exception:
+                        info = None
+                _status[k] = miner_status_bad(info)
+                if _status[k]:
+                    log(f"[direct] miner {m['miner'][:8]}… trên explorer: {_status[k]} — xếp cuối")
+            return _status[k]
 
         def _order(m):
             h = health(m)
             st_m = mstate(m)
+            if _bad(m):
+                return (3, 1, 0, int(st_m.get("last_used") or 0))
             if h[0] == "ok" and h[3] is True and not int(st_m.get("fail_streak") or 0):
                 # khoẻ: tỉ lệ PAID cao trước; cùng bậc thì lần lượt, lâu chưa dùng trước
                 return (0, 0, -_tier(st_m), int(st_m.get("last_used") or 0))

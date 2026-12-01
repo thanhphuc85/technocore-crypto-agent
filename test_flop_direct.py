@@ -3549,3 +3549,63 @@ def test_one_miners_offer_minimum_is_not_a_network_minimum(monkeypatch, three_mi
     st, alerts = {}, []
     r = step(st, cli, offers_fn=_offers_for(MINER, M2, M3), alerts=alerts)
     assert r["outcome"] != "escrow_below_min" and not st[fd.KEY].get("min_escrow_alerted")
+
+
+def test_own_history_is_recorded_and_blended_into_the_rate_tier():
+    ms = {}
+    fd.own_note(ms, M2, False, NOW - 600)
+    fd.own_note(ms, M2, False, NOW - 300)
+    st = ms[fd._mkey(M2)]
+    assert fd.own_rate(st, NOW) == (0, 2)
+    assert fd.own_rate(st, NOW + fd.OWN_HISTORY_SEC + 1) == (0, 0)            # quá 24 giờ: không tính
+    for i in range(30):
+        fd.own_note(ms, M2, True, NOW + i)
+    assert len(ms[fd._mkey(M2)]["own_hist"]) == fd.OWN_HIST_KEEP
+
+
+def test_miner_failing_for_our_wallet_drops_below_an_equal_network_rate(monkeypatch, three_miners):
+    # Cả ba cùng tỉ lệ toàn mạng; ví mình vừa hỏng 0/2 với M3 và PAID 2/2 với M2 -> M2 trước, M3 sau MINER.
+    def mk(paid, fail):
+        return [_hce(100 + 60 * i) for i in range(paid)] + [_hce(2000 + 60 * i, "REFUNDED") for i in range(fail)]
+    table = {MINER: mk(7, 3), M2: mk(7, 3), M3: mk(7, 3)}
+    st = {fd.KEY: {"miners": {}}}
+    ms = st[fd.KEY]["miners"]
+    for t in (NOW - 900, NOW - 600):
+        fd.own_note(ms, M3, False, t)
+        fd.own_note(ms, M2, True, t)
+    order = []
+    for k in range(3):
+        cli = MultiCLI()
+        step(st, cli, offers_fn=_offers_for(MINER, M2, M3), miner_channels_fn=_health_fn(table), now=NOW + 600 * k)
+        order += cli.miners()
+    assert order[0] == M2 and M3 not in order[:2]
+
+
+def test_settled_and_refunded_channels_feed_own_history():
+    g, ms = {"pending": [], "day": {}}, {}
+    p = {"channel": CH, "miner": M2, "ts": NOW - 100, "max_flop": "2.0"}
+    fd._close_refunded(g, ms, p, NOW)
+    assert fd.own_rate(ms[fd._mkey(M2)], NOW) == (0, 1)
+
+
+def test_miner_status_bad_only_flags_clear_failures():
+    assert fd.miner_status_bad(None) == ""
+    assert fd.miner_status_bad({"availability": "available", "isActive": True, "blacklisted": False}) == ""
+    assert fd.miner_status_bad({"availability": "online"}) == ""
+    assert fd.miner_status_bad({"availability": "offline"}).startswith("availability")
+    assert fd.miner_status_bad({"blacklisted": True}) == "blacklisted"
+    assert fd.miner_status_bad({"isActive": False}) == "không active"
+    # Phiên bản worker cũ KHÔNG bị phạt (edge-12 tốt nhất chạy 0.1.537).
+    assert fd.miner_status_bad({"availability": "available", "workerBuild": {"version": "0.1.537"}}) == ""
+
+
+def test_offline_miner_on_the_explorer_goes_last(monkeypatch, three_miners):
+    table = {MINER: [_hce(100)], M2: [_hce(120)], M3: [_hce(140)]}
+    info = {MINER: {"availability": "offline"}, M2: {"availability": "available"}, M3: {"availability": "available"}}
+    st, used, logs = {}, [], []
+    for k in range(2):
+        cli = MultiCLI()
+        step(st, cli, offers_fn=_offers_for(MINER, M2, M3), miner_channels_fn=_health_fn(table),
+             miner_info_fn=lambda m: info.get(m), now=NOW + 600 * k, log=logs.append)
+        used += cli.miners()
+    assert MINER not in used and any("availability=offline" in m for m in logs)
