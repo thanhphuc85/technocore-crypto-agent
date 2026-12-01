@@ -222,9 +222,14 @@ FINALIZE_AFTER_SEC = 7 * 86400 + 3600
 # LẤY LẠI ESCROW khi CLI không tự khôi phục được (testnet 27/11: "cooperative settlement outcome unknown" và "on-chain
 # recovery failed" -> 2 kênh 0.5 FLOP nằm khoá, chặn cả miner tốt nhất). flop_recover.mjs chạy trong image CLI, đọc kênh ở
 # block ĐÃ CHỐT và chỉ gọi lệnh hoàn tiền của pallet: expireForceOpen (PendingAck quá ackDeadline = 600 block) hoặc
-# timeout (Open quá openedAt + maxDuration = 600 block). Thử sau RECOVER_AFTER_SEC, cách nhau RECOVER_RETRY_SEC.
+# timeout (Open quá openedAt + maxDuration = 600 block). Thử từ RECOVER_FIRST_SEC (hạn chót 600 block ~10 phút + biên
+# block chốt), cách nhau RECOVER_RETRY_SEC: script chỉ gửi giao dịch khi chain cho phép ("wait" không tốn lượt thử),
+# nên thử sớm không tốn phí. 01/12: trước đây thử từ phút 20 và cách 30 phút -> phiên hỏng giữ escrow 20-35+ phút dù chain
+# cho lấy lại từ phút 10. RECOVER_AFTER_SEC giữ cho luật "chain không có kênh -> giao dịch mở chưa vào chain" (#335):
+# đọc chain chậm không được làm bỏ nhầm kênh thật.
+RECOVER_FIRST_SEC = 690
 RECOVER_AFTER_SEC = 20 * 60
-RECOVER_RETRY_SEC = 30 * 60
+RECOVER_RETRY_SEC = 10 * 60
 RECOVER_MAX_TRIES = 6
 RECOVER_RPC = {"testnet": "wss://testnet.flop.network", "devnet": "wss://rpc.devnet.flop.network"}
 RECOVER_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flop_recover.mjs")
@@ -239,7 +244,8 @@ CHAIN_SCAN_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fl
 CHAIN_SCAN_ENV = ("FLOP_SCAN_RPC", "FLOP_SCAN_ADDR", "FLOP_SCAN_WINDOWS", "FLOP_SCAN_MAX_TX", "FLOP_SCAN_RPC_TIMEOUT_MS")
 CHAIN_SCAN_MAX_WINDOWS = 12        # khung giờ (phiên bị ngắt) mỗi lần quét chain, mới nhất trước
 CHAIN_SCAN_SEC = 1800
-ORPHAN_CHAIN_AFTER_SEC = 1200          # khoản giữ quá chừng này mà explorer (đang chạy) vẫn không có kênh -> đọc chain
+ORPHAN_CHAIN_AFTER_SEC = 300           # khoản giữ (lúc CLI bị ngắt, đã quá hạn chót ack) quá chừng này mà explorer
+                                       # (đang chạy) vẫn không có kênh -> đọc chain
 CHAIN_SCAN_MAX_TX = 60
 FINALIZE_RETRY_SEC = 86400
 FINALIZE_MAX_TRIES = 3
@@ -1745,7 +1751,7 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
             # Explorer lỗi mà kênh LỖI đã quá hạn: vẫn thử lấy lại escrow — flop_recover.mjs đọc kênh trên chain (block
             # đã chốt) và chỉ gọi expireForceOpen/timeout khi chain cho phép; kênh đang settle/đã đóng thì không đụng.
             if (chain_channels_fn is not None and p.get("error") and not p.get("rec_tx") and not p.get("chain_final")
-                    and now - int(p.get("ts") or now) >= RECOVER_AFTER_SEC
+                    and now - int(p.get("ts") or now) >= RECOVER_FIRST_SEC
                     and now - int(p.get("rec_at") or 0) >= RECOVER_RETRY_SEC
                     and int(p.get("rec_tries") or 0) < RECOVER_MAX_TRIES):
                 to_recover.append(p["channel"])
@@ -1817,7 +1823,7 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                     to_finalize.append(p["channel"])
                 keep.append(p)
                 continue
-            if (age >= RECOVER_AFTER_SEC and kind in ("open", "missing") and not p.get("rec_tx")
+            if (age >= RECOVER_FIRST_SEC and kind in ("open", "missing") and not p.get("rec_tx")
                     and now - int(p.get("rec_at") or 0) >= RECOVER_RETRY_SEC
                     and int(p.get("rec_tries") or 0) < RECOVER_MAX_TRIES):
                 to_recover.append(p["channel"])        # quá hạn mà chưa xong: thử lấy lại escrow (chain tự kiểm hạn)
