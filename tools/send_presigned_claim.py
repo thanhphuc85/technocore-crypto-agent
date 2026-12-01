@@ -39,6 +39,11 @@ PAUSE_SEC = 20
 CLOSED_WAIT = 1800
 TRANSIENT_WAIT = 900
 STALE_SLOT_SEC = 6 * 3600          # khung đã quá giờ lâu hơn chừng này thì bỏ qua (dùng khung mới hơn)
+# Cloudflare trước faucet chặn theo IP (429 trang HTML, "error code: 1015") khi gửi dày: KHÔNG phải faucet từ chối
+# (yêu cầu chưa tới faucet) -> giữ nguyên nonce, nghỉ chừng này rồi thử lại. Testnet 01/12 08:38Z: faucet trả 503
+# "Faucet busy; retry with the same nonce" + Retry-After 1, nhưng thử lại sau ~1 giây thì lần thứ 4 đã bị Cloudflare
+# 429 -> nhịp 20 giây giữ nguyên.
+EDGE_LIMIT_WAIT = 900
 
 
 def wallet_txs(address: str):
@@ -128,8 +133,10 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             st, body, hdr = post(f"{base}{path}", {"address": addr, "nonce": c["nonce"], "signature": c["signature"]})
         except Exception as e:
             st, body, hdr = 0, {"reason": type(e).__name__}, {}
+        edge = not isinstance(body, dict)               # không phải JSON của faucet (trang lỗi của Cloudflare)
         body = body if isinstance(body, dict) else {}
         reason = str(body.get("reason") or "")[:60]
+        detail = reason or str(body.get("error") or "")[:60]   # faucet 01/12 trả {"error": "Faucet busy; ..."}
         wait = fac._wait_s(hdr, body)
         if st == 200 and body.get("success") is True:
             state.setdefault("used", []).append(c["nonce"])
@@ -139,8 +146,14 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             state["last_tx"] = str(body.get("txHash") or "")[:80]
             return f"claimed:{state['last_tx'][:18]}"
         queued = queued or reason == "grant_pending"
+        if st == 429 and edge:
+            # Cloudflare chặn tần suất theo IP: yêu cầu chưa tới faucet -> giữ nonce đang dở, nghỉ rồi thử lại.
+            # Nếu faucet thật ra đã cấp (grant_pending trước đó), lượt sau thấy khoản nhận trên explorer.
+            state["next_ts"] = now + max(EDGE_LIMIT_WAIT, wait or 0)
+            state["last_refusal"] = "429:edge-rate-limit"
+            return "edge-rate-limited:429"
         if st >= 500 or st == 0 or reason in ("retry_later", "indexer_unavailable", "grant_pending", "faucet_busy"):
-            log(f"[{i + 1}/{TRIES}] faucet bận ({st} {reason}) — chờ {PAUSE_SEC}s, giữ nguyên nonce")
+            log(f"[{i + 1}/{TRIES}] faucet bận ({st} {detail}) — chờ {PAUSE_SEC}s, giữ nguyên nonce")
             if i < TRIES - 1:
                 sleep(PAUSE_SEC)
             continue

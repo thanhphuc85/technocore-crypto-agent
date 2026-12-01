@@ -184,3 +184,27 @@ def test_plain_429_without_a_queued_grant_is_still_a_refusal(monkeypatch):
     now = DAY0 + 20 * 3600
     out = sp.run(_doc(), st, now, get=_get, sleep=lambda s: None, txs_fn=lambda a: [], post=_post([(429, {})], sent))
     assert out == "refused:429:" and not st.get("last_ok_ts") and st["next_ts"] == now + 3600
+
+
+def test_cloudflare_html_429_keeps_the_nonce_and_waits(monkeypatch):
+    # 01/12 08:38Z: Cloudflare trước faucet trả 429 trang HTML (không JSON) -> yêu cầu chưa tới faucet, không phải từ chối.
+    monkeypatch.setattr(sp, "PAUSE_SEC", 0)
+    sent, st = [], {}
+    now = DAY0 + 20 * 3600
+    out = sp.run(_doc(), st, now, get=_get, sleep=lambda s: None, txs_fn=lambda a: [],
+                 post=_post([(503, {"error": "Faucet busy; retry with the same nonce"}), (429, None)], sent))
+    assert out == "edge-rate-limited:429" and len(sent) == 2
+    assert st["pending"] == sent[0]["nonce"] and sent[0]["nonce"] not in (st.get("used") or [])
+    assert st["next_ts"] == now + sp.EDGE_LIMIT_WAIT and not st.get("last_ok_ts")
+    sent2 = []                                                  # lượt sau: CÙNG nonce
+    sp.run(_doc(), st, now + sp.EDGE_LIMIT_WAIT + 1, get=_get, txs_fn=lambda a: [],
+           post=_post([(200, {"success": True, "txHash": "0x1"})], sent2))
+    assert sent2[0]["nonce"] == sent[0]["nonce"]
+
+
+def test_busy_error_field_is_logged(monkeypatch):
+    monkeypatch.setattr(sp, "PAUSE_SEC", 0)
+    logs, sent = [], []
+    sp.run(_doc(), {}, DAY0 + 20 * 3600, get=_get, sleep=lambda s: None, txs_fn=lambda a: [], log=logs.append,
+           post=_post([(503, {"error": "Faucet busy; retry with the same nonce"})] * sp.TRIES, sent))
+    assert "Faucet busy" in logs[0]
