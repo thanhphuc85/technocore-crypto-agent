@@ -402,11 +402,11 @@ def test_stale_rpc_skips_the_session_without_holds_or_alerts():
     r = step(st, cli, alerts=alerts, rpc_ready_fn=lambda: "block finalized của RPC lệch 3686s")
     assert r["outcome"] == "rpc_down" and cli.sessions() == [] and alerts == []
     g = st[fd.KEY]
-    assert g["wait_until"] == NOW + fd.RPC_BACKOFF_SEC
+    assert g["wait_until"] == NOW + fd.RPC_LAG_BACKOFF_SEC and fd.RPC_LAG_BACKOFF_SEC < 300   # lượt 5 phút kế tiếp thử lại
     assert not mst(st).get("unknown_until") and not mst(st).get("wait_until")
     assert float((g.get("day") or {}).get("escrow") or 0) == 0 and not g.get("pending")
     calls = []
-    r = step(st, CLI(), now=NOW + fd.RPC_BACKOFF_SEC + 1, rpc_ready_fn=lambda: calls.append(1) or "")
+    r = step(st, CLI(), now=NOW + 300, rpc_ready_fn=lambda: calls.append(1) or "")
     assert r["outcome"] == "opened" and calls == [1]
 
 
@@ -657,7 +657,7 @@ def test_agent_step_skips_sessions_while_the_rpc_is_stale(monkeypatch):
     st = {}
     status = ac.direct_session_step(st, KEY, NOW)
     assert status.startswith("rpc_down") and cli.sessions() == [] and len(seen) == 1
-    assert st[fd.KEY]["wait_until"] == NOW + fd.RPC_BACKOFF_SEC
+    assert st[fd.KEY]["wait_until"] == NOW + fd.RPC_LAG_BACKOFF_SEC
 
 
 def test_agent_step_is_off_by_default(monkeypatch):

@@ -127,6 +127,10 @@ HEALTH_RATE_MIN = 4
 # mạng chung, không phải của miner -> nghỉ CHUNG ngắn rồi thử lại, không chặn miner 1 giờ. Testnet 27/11: RPC quá tải
 # (trả lời 4-10 s, sát ngưỡng 10 s của CLI) khiến cả 2 miner bị chặn 1 giờ mỗi lần chập chờn.
 RPC_BACKOFF_SEC = 600
+# RPC TỚI ĐƯỢC nhưng block finalized lệch quá SPEND_FRESH_LIMIT_MS (SDK không ký): độ lệch dao động nhanh (01/12: 21 s
+# lúc 09:47Z, ổn lại sau vài phút) và lần kiểm không gửi giao dịch nào -> chỉ bỏ MỘT lượt (lượt 5 phút kế tiếp thử
+# lại), thay vì RPC_BACKOFF_SEC (mất 2 lượt ngay sau khi faucet về).
+RPC_LAG_BACKOFF_SEC = 240
 # Giới hạn KẾT NỐI RPC của CLI (`--rpc-timeout`, mặc định của CLI 10 s): gồm mở wss + tải metadata (~1 MB) + phiên bản
 # runtime + genesis. Testnet 27/11 quá tải: mỗi lệnh đọc state ~3 s (từ VN) tới 5-10 s (runner Mỹ) -> 10 s không đủ
 # dù đường mạng thông (rpc-probe: wss 5/5 OK). Chỉ là thời gian CHỜ kết nối, không đổi gì on-chain.
@@ -2292,8 +2296,9 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                 except Exception as e:
                     why = f"không kiểm được RPC ({type(e).__name__})"
                 if why:
-                    g.update(wait_until=now + RPC_BACKOFF_SEC, wait_why="rpc not ready")
-                    log(f"[direct] RPC chưa sẵn sàng để ký — {why}; nghỉ chung {RPC_BACKOFF_SEC // 60} phút")
+                    g.update(wait_until=now + RPC_LAG_BACKOFF_SEC, wait_why="rpc not ready")
+                    log(f"[direct] RPC chưa sẵn sàng để ký — {why}; nghỉ chung {RPC_LAG_BACKOFF_SEC // 60} phút "
+                        "(thử lại lượt kế tiếp)")
                     last = ("rpc_down", why)
                     break
             # Keystore tạm: nạp MỘT lần cho cả lượt.
