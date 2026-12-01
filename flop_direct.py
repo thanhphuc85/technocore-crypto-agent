@@ -153,6 +153,35 @@ READY_TIMEOUT_SEC = 20
 # CLI/SDK cũ hơn runtime chain ("Unsupported runtime spec version"): lỗi PHÍA MÌNH, không phải miner -> nghỉ chung (không
 # chặn từng miner), báo một lần mỗi image. Ngắn hơn UNSUPPORTED_BACKOFF_SEC: thường chỉ cần đổi image là chạy lại.
 RUNTIME_OLD_BACKOFF_SEC = 3600
+# Chain đặt ESCROW TỐI THIỂU cho mỗi phiên cao hơn FLOP_DIRECT_MAX_FLOP (Flop Labs 01/12: sắp có "a higher minimum
+# session size"): mọi phiên bị từ chối trước khi mở kênh — không mất FLOP nhưng mất trọn ngày chi nếu không ai để ý.
+# Tên lỗi runtime chưa công bố -> nhận theo nội dung; KHÔNG khớp OfferEscrowBelowMinimum (mức tối thiểu trong offer
+# của MỘT miner — lỗi của miner đó, không phải của cả mạng). Nghỉ chung, không chặn miner, báo một lần mỗi mức escrow;
+# KHÔNG tự nâng escrow (cần người duyệt FLOP_DIRECT_MAX_FLOP).
+MIN_ESCROW_BACKOFF_SEC = 3600
+_MIN_ESCROW_RE = re.compile(
+    r"(?<!offer)(escrow|session)[ _]?(is )?(below|under|less than|too (small|low))[ _]?(the )?(network |protocol |session )?"
+    r"min(imum)?|(?<!offer)escrowbelowminimum|sessionbelowminimum|belowminimumsession|minimum (session|escrow)"
+    r"( size)? (is|of|=)|min_?session_?escrow")
+_MIN_VALUE_RE = re.compile(r"min(?:imum)?[^0-9]{0,40}?([0-9][0-9_,]*(?:\.[0-9]+)?)")
+
+
+def min_escrow_hint(msg: str):
+    """Lỗi CLI có phải "escrow dưới mức tối thiểu của MẠNG" không -> (True, mức tối thiểu FLOP | None); không -> (False, None).
+    Số trong lỗi có thể là planck (>= 1e12) -> đổi ra FLOP."""
+    low = str(msg or "").lower()
+    if "offerescrowbelowminimum" in low.replace(" ", "") or not _MIN_ESCROW_RE.search(low):
+        return False, None
+    m = _MIN_VALUE_RE.search(low)
+    if not m:
+        return True, None
+    try:
+        v = Decimal(m.group(1).replace("_", "").replace(",", ""))
+    except InvalidOperation:
+        return True, None
+    if v >= 10 ** 12:
+        v = v / Decimal(10) ** 18
+    return True, (v if v > 0 else None)
 PENDING_ALERT_SEC = 6 * 3600       # kênh chưa xong quá chừng này -> báo (có thể đang bị khoá)
 PENDING_KEEP = 50
 EMPTY_STREAK_MAX = 3               # phiên LIỀN trả escrow mà không có câu trả lời -> ngừng miner đó
@@ -790,7 +819,7 @@ def pace_limit(cfg: dict, now: int, salt: str = "") -> tuple[float, bool]:
 
 _DURABLE_TOP = ("day", "unknown_until", "wait_until", "wait_why", "prompt_idx", "miner_idx", "gnpt", "stats",
                 "last_attempt", "orphan_since", "orphan_last", "done", "unknown_escrow", "attempt", "rev",
-                "chain_scan_at", "chain_closed", "runtime_old_alerted", "image")
+                "chain_scan_at", "chain_closed", "runtime_old_alerted", "image", "min_escrow_alerted")
 _DURABLE_MINER = ("unknown_until", "wait_until", "wait_why", "cap", "sessions", "unknown_nonce", "unknown_since",
                   "unknown_escrow", "unknown_day", "fail_streak", "probe_at", "last_used", "health", "own_ok",
                   "own_fail", "rate")
@@ -2395,11 +2424,12 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                 + (f" — kênh {ch[:12]}…" if has_ch else ""))
             unsupported = "unknown option" in low or "unknown command" in low      # lỗi cú pháp: CLI chưa làm gì
             runtime_old = "unsupported runtime spec version" in low                # SDK từ chối runtime chain mới
+            below_min, min_need = min_escrow_hint(msg)                             # chain nâng escrow tối thiểu
             ambiguous = "outcome unknown" in low or "recovery failed" in low
             # Từ chối RÕ RÀNG trước khi có kênh: JSON ok:false không mơ hồ, lỗi cú pháp, hoặc Docker không khởi động được
             # container. Còn lại (thoát lỗi KHÔNG kèm JSON: container bị giết 137, Node crash...) = KHÔNG RÕ: CLI có thể đã
             # mở kênh trước khi chết. Trước đây nhánh này chỉ nghỉ 1 giờ, kênh (nếu có) không bao giờ được tìm lại.
-            refused = not ambiguous and (unsupported or runtime_old or err.get("ok") is False
+            refused = not ambiguous and (unsupported or runtime_old or below_min or err.get("ok") is False
                                          or _never_started(cmd, rc))
             if has_ch:
                 g["pending"] = g["pending"] + [{"channel": ch, "ts": now, "network": network, "miner": m["miner"],
@@ -2421,6 +2451,17 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                           f"không mở được phiên nào; nghỉ chung {RUNTIME_OLD_BACKOFF_SEC // 60} phút/lần, không chặn "
                           "miner. Cần image CLI mới hơn (flop_direct.DEFAULT_IMAGE / FLOP_DIRECT_IMAGE).")
                 last = ("cli_outdated", msg)
+                break
+            if below_min and not has_ch:
+                g.update(wait_until=now + MIN_ESCROW_BACKOFF_SEC, wait_why="escrow below network minimum")
+                need = f" (tối thiểu ~{min_need.normalize():f} FLOP)" if min_need else ""
+                if g.get("min_escrow_alerted") != str(max_flop):
+                    g["min_escrow_alerted"] = str(max_flop)
+                    alert(f"⛔ FLOP direct: chain từ chối phiên escrow {max_flop} FLOP — dưới mức tối thiểu của mạng"
+                          f"{need}. Không mở được phiên nào (không mất FLOP); nghỉ chung "
+                          f"{MIN_ESCROW_BACKOFF_SEC // 60} phút/lần, không chặn miner. Cần nâng FLOP_DIRECT_MAX_FLOP. "
+                          f"Lỗi: {msg[:110]}")
+                last = ("escrow_below_min", msg)
                 break
             if unsupported:
                 g.update(wait_until=now + UNSUPPORTED_BACKOFF_SEC, wait_why="CLI unsupported option")
