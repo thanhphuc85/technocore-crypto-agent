@@ -3508,3 +3508,44 @@ def test_a_miner_that_is_not_ready_is_skipped_without_a_session_or_a_fail_streak
     assert r["outcome"] == "opened" and MINER not in cli.miners() and len(cli.sessions()) == 1
     assert asked[0] == MINER and any("bỏ qua miner" in m for m in logs)
     assert mst(st)["wait_why"] == "not ready" and not mst(st).get("fail_streak")
+
+
+def test_min_escrow_hint_recognises_network_minimum_only():
+    assert fd.min_escrow_hint("EscrowBelowMinimum") == (True, None)
+    ok, v = fd.min_escrow_hint("session escrow below network minimum 5000000000000000000")
+    assert ok and v == 5
+    ok, v = fd.min_escrow_hint("Escrow is below the minimum: min 3.5 FLOP")
+    assert ok and v == Decimal("3.5")
+    assert fd.min_escrow_hint("computeChannel.SessionBelowMinimum")[0]
+    # Mức tối thiểu trong offer của MỘT miner: không phải lỗi của cả mạng.
+    assert fd.min_escrow_hint("computeChannel.OfferEscrowBelowMinimum") == (False, None)
+    assert fd.min_escrow_hint("Unsupported runtime spec version 1014043") == (False, None)
+    assert fd.min_escrow_hint("insufficient balance") == (False, None)
+
+
+def test_network_minimum_escrow_stops_the_run_alerts_once_and_blames_no_miner(monkeypatch, three_miners):
+    # Flop Labs 01/12: "a higher minimum session size" sắp tới. Phiên 2.0 bị chain từ chối trước khi mở kênh.
+    monkeypatch.setenv("FLOP_DIRECT_MAX_PER_RUN", "3")
+    err = json.dumps({"ok": False, "message": "computeChannel.EscrowBelowMinimum: session escrow below network minimum "
+                                              "5000000000000000000"})
+    cli = MultiCLI(by_miner={MINER: (1, "", err)})
+    st, alerts = {}, []
+    r = step(st, cli, offers_fn=_offers_for(MINER, M2, M3), alerts=alerts)
+    g = st[fd.KEY]
+    assert r["outcome"] == "escrow_below_min" and cli.miners() == [MINER]          # dừng ngay, miner khác cũng sẽ bị
+    assert not mst(st).get("fail_streak") and not mst(st).get("wait_until")         # không chặn miner
+    assert g["wait_until"] == NOW + fd.MIN_ESCROW_BACKOFF_SEC and g["day"]["escrow"] == 0
+    assert len(alerts) == 1 and "tối thiểu ~5 FLOP" in alerts[0] and "FLOP_DIRECT_MAX_FLOP" in alerts[0]
+    assert step(st, MultiCLI(), offers_fn=_offers_for(MINER, M2, M3), now=NOW + 300)["outcome"] == "backoff"
+    cli2 = MultiCLI(by_miner={MINER: (1, "", err)})
+    step(st, cli2, offers_fn=_offers_for(MINER, M2, M3), now=NOW + fd.MIN_ESCROW_BACKOFF_SEC + 60, alerts=alerts)
+    assert len(alerts) == 1                                                          # báo một lần mỗi mức escrow
+    assert "min_escrow_alerted" in fd.durable_view(g)
+
+
+def test_one_miners_offer_minimum_is_not_a_network_minimum(monkeypatch, three_miners):
+    err = json.dumps({"ok": False, "message": "computeChannel.OfferEscrowBelowMinimum"})
+    cli = MultiCLI(by_miner={MINER: (1, "", err)})
+    st, alerts = {}, []
+    r = step(st, cli, offers_fn=_offers_for(MINER, M2, M3), alerts=alerts)
+    assert r["outcome"] != "escrow_below_min" and not st[fd.KEY].get("min_escrow_alerted")
