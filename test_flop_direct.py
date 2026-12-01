@@ -3609,3 +3609,25 @@ def test_offline_miner_on_the_explorer_goes_last(monkeypatch, three_miners):
              miner_info_fn=lambda m: info.get(m), now=NOW + 600 * k, log=logs.append)
         used += cli.miners()
     assert MINER not in used and any("availability=offline" in m for m in logs)
+
+
+def test_orphan_missing_from_a_working_explorer_is_found_on_chain_after_a_while():
+    # 01/12 15:35Z: force-open tới edge-12 mà miner không nhận (PendingAck) — explorer CHẠY nhưng 404 kênh này, nên kênh
+    # mồ côi không bao giờ được tìm thấy: 2 FLOP khoá và trần ngày bị giữ. Nay: quá ORPHAN_CHAIN_AFTER_SEC thì đọc chain.
+    st = {}
+    step(st, CLI(session=(None, "", "")))                                      # CLI bị ngắt: không biết id kênh
+    seen = []
+    rows = [{"channelId": CH, "agent": ADDR, "miner": MINER, "escrow": str(2 * 10 ** 18), "openedAt": (NOW + 5) * 1000}]
+
+    def chain(addr, wins):
+        seen.append(wins)
+        return rows
+    step(st, CLI(), now=NOW + 300, own_channels_fn=lambda a: [], chain_channels_fn=chain)
+    assert seen == []                                                          # còn mới: chờ explorer
+    logs = []
+    step(st, RecoverCLI(), now=NOW + fd.ORPHAN_CHAIN_AFTER_SEC + 60, own_channels_fn=lambda a: [],
+         chain_channels_fn=chain, log=logs.append)
+    assert len(seen) == 1 and any(a <= NOW + 5 <= b for a, b in seen[0])
+    pend = [p for p in st[fd.KEY]["pending"] if p.get("channel") == CH]
+    assert pend and "chain" in pend[0]["error"] and pend[0]["max_flop"] == "2"
+    assert any("explorer không có kênh của phiên bị ngắt" in m for m in logs)

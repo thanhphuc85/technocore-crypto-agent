@@ -239,6 +239,7 @@ CHAIN_SCAN_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fl
 CHAIN_SCAN_ENV = ("FLOP_SCAN_RPC", "FLOP_SCAN_ADDR", "FLOP_SCAN_WINDOWS", "FLOP_SCAN_MAX_TX", "FLOP_SCAN_RPC_TIMEOUT_MS")
 CHAIN_SCAN_MAX_WINDOWS = 12        # khung giờ (phiên bị ngắt) mỗi lần quét chain, mới nhất trước
 CHAIN_SCAN_SEC = 1800
+ORPHAN_CHAIN_AFTER_SEC = 1200          # khoản giữ quá chừng này mà explorer (đang chạy) vẫn không có kênh -> đọc chain
 CHAIN_SCAN_MAX_TX = 60
 FINALIZE_RETRY_SEC = 86400
 FINALIZE_MAX_TRIES = 3
@@ -1586,64 +1587,73 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
         g.pop("unknown_escrow", None)
     chain_rows = []
     if held_live and (own_channels_fn is not None or chain_channels_fn is not None):
-        rows, src, failed = [], "explorer", own_channels_fn is None
+        known = {_short(p["channel"]) for p in pending} | set(g.get("done") or [])
+        # Mỗi kênh chỉ thay cho MỘT khoản giữ mà nó khớp: cùng mạng, mở trong khoảng giờ của phiên bị ngắt, cùng miner
+        # (khoản giữ dạng cũ không có miner thì bỏ qua điều kiện này). Kênh không khớp khoản giữ nào KHÔNG được nhận.
+        holds = sorted(held_live, key=lambda h: int(h[0] or 0))
+
+        def _take(rows, src):
+            cands = []
+            for r in rows:
+                try:
+                    cid = str(r.get("channelId") or "")
+                    opened = int(r.get("openedAt") or 0) // 1000
+                except (AttributeError, TypeError, ValueError):
+                    continue
+                if not _CHANNEL_RE.match(cid) or _short(cid) in known or opened <= 0:
+                    continue
+                if r.get("agent") and not fg.same_account(r.get("agent"), addr):
+                    continue
+                cands.append((opened, cid, r))
+            for opened, cid, r in sorted(cands, key=lambda x: x[0]):
+                rm = str(r.get("miner") or "")
+                j = next((j for j, h in enumerate(holds)
+                          if h[1] == network and _hold_window(h)[0] <= opened <= _hold_window(h)[1]
+                          and not (len(h) >= 4 and h[3] and rm and not fg.same_account(h[3], rm))), None)
+                if j is None:
+                    continue
+                h = holds.pop(j)
+                rec = {"channel": cid.lower(), "ts": opened or now, "network": network,
+                       "miner": rm, "error": f"mồ côi (CLI bị ngắt, tìm lại qua {src})"}
+                if h[0]:
+                    # Khoản giữ 6 giờ của ĐÚNG phiên này (unknown_since của miner == ts khoản giữ): kênh có kết cục trên
+                    # chain (hoàn / trả) thì gỡ luôn, không chặn miner đủ 6 giờ (30/11: 4 miner bị giữ dù cọc đã lấy lại).
+                    rec["hold"] = int(h[0])
+                esc = _flop(r.get("escrow"))
+                if esc:
+                    rec["max_flop"] = _flop_str(esc)   # escrow THẬT (cổng gateway trừ đúng số, không lấy trần)
+                pending.append(rec)
+                known.add(_short(cid))
+                alert(f"⚠️ FLOP direct: tìm thấy kênh {cid[:18]}… của ví mình mà CLI không báo id (lượt bị ngắt) — đã đưa "
+                      "vào theo dõi; PAID thì ghi sổ, còn mở thì chặn miner đó tới khi xong.")
+
+        rows, failed = [], own_channels_fn is None
         if own_channels_fn is not None:
             try:
                 rows = own_channels_fn(addr) or []
             except Exception as e:
                 failed = True
                 log(f"[direct] tìm kênh mồ côi lỗi ({type(e).__name__}) — thử lại lượt sau")
-        if failed and chain_channels_fn is not None and now - int(g.get("chain_scan_at") or 0) >= CHAIN_SCAN_SEC \
+        if not failed:
+            _take(rows, "explorer")
+        # Đọc thẳng chain khi explorer lỗi, HOẶC explorer trả lời nhưng vẫn không có kênh của một khoản giữ đã quá
+        # ORPHAN_CHAIN_AFTER_SEC: kênh force-open miner KHÔNG nhận (PendingAck) không hiện trên explorer (01/12: kênh
+        # 0x4183… của edge-12 — explorer 404, 2 FLOP khoá, trần ngày bị giữ) nên trước đây không bao giờ được tìm thấy và
+        # lấy lại. Chậm (~30-60 s) nên có nhịp riêng; khung giờ của từng khoản giữ (nới lệch đồng hồ), mới nhất trước.
+        late = holds if failed else [h for h in holds if now - int(h[0] or 0) >= ORPHAN_CHAIN_AFTER_SEC]
+        if late and chain_channels_fn is not None and now - int(g.get("chain_scan_at") or 0) >= CHAIN_SCAN_SEC \
                 and (deadline is None or clock() + 400 < deadline):
-            # Explorer lỗi: đọc thẳng chain trong khung giờ của từng khoản giữ (nới lệch đồng hồ), mới nhất trước —
-            # chậm (~30-60 s) nên có nhịp riêng.
             g["chain_scan_at"] = now
             wins = [(_hold_window(h)[0] - ORPHAN_MATCH_SKEW_SEC, _hold_window(h)[1] + ORPHAN_MATCH_SKEW_SEC)
-                    for h in sorted(held_live, key=lambda h: -int(h[0] or 0))[:CHAIN_SCAN_MAX_WINDOWS]]
+                    for h in sorted(late, key=lambda h: -int(h[0] or 0))[:CHAIN_SCAN_MAX_WINDOWS]]
             try:
-                rows, src = list(chain_channels_fn(addr, wins) or []), "chain"
-                chain_rows = rows
-                log(f"[direct] explorer lỗi — đọc chain: {len(rows)} kênh ví trong {len(wins)} khung phiên bị ngắt")
+                chain_rows = list(chain_channels_fn(addr, wins) or [])
+                log(f"[direct] {'explorer lỗi' if failed else 'explorer không có kênh của phiên bị ngắt'} — đọc chain: "
+                    f"{len(chain_rows)} kênh ví trong {len(wins)} khung phiên bị ngắt")
+                _take(chain_rows, "chain")
             except Exception as e:
-                rows = []
+                chain_rows = []
                 log(f"[direct] tìm kênh mồ côi trên chain lỗi ({str(e)[:120] or type(e).__name__}) — thử lại sau")
-        known = {_short(p["channel"]) for p in pending} | set(g.get("done") or [])
-        cands = []
-        for r in rows:
-            try:
-                cid = str(r.get("channelId") or "")
-                opened = int(r.get("openedAt") or 0) // 1000
-            except (AttributeError, TypeError, ValueError):
-                continue
-            if not _CHANNEL_RE.match(cid) or _short(cid) in known or opened <= 0:
-                continue
-            if r.get("agent") and not fg.same_account(r.get("agent"), addr):
-                continue
-            cands.append((opened, cid, r))
-        # Mỗi kênh chỉ thay cho MỘT khoản giữ mà nó khớp: cùng mạng, mở trong khoảng giờ của phiên bị ngắt, cùng miner
-        # (khoản giữ dạng cũ không có miner thì bỏ qua điều kiện này). Kênh không khớp khoản giữ nào KHÔNG được nhận.
-        holds = sorted(held_live, key=lambda h: int(h[0] or 0))
-        for opened, cid, r in sorted(cands, key=lambda x: x[0]):
-            rm = str(r.get("miner") or "")
-            j = next((j for j, h in enumerate(holds)
-                      if h[1] == network and _hold_window(h)[0] <= opened <= _hold_window(h)[1]
-                      and not (len(h) >= 4 and h[3] and rm and not fg.same_account(h[3], rm))), None)
-            if j is None:
-                continue
-            h = holds.pop(j)
-            rec = {"channel": cid.lower(), "ts": opened or now, "network": network,
-                   "miner": rm, "error": f"mồ côi (CLI bị ngắt, tìm lại qua {src})"}
-            if h[0]:
-                # Khoản giữ 6 giờ của ĐÚNG phiên này (unknown_since của miner == ts khoản giữ): kênh có kết cục trên chain
-                # (hoàn / trả) thì gỡ luôn, không chặn miner đủ 6 giờ (30/11: 4 miner bị giữ dù cọc đã lấy lại xong).
-                rec["hold"] = int(h[0])
-            esc = _flop(r.get("escrow"))
-            if esc:
-                rec["max_flop"] = _flop_str(esc)       # escrow THẬT (cổng gateway trừ đúng số, không lấy trần)
-            pending.append(rec)
-            known.add(_short(cid))
-            alert(f"⚠️ FLOP direct: tìm thấy kênh {cid[:18]}… của ví mình mà CLI không báo id (lượt bị ngắt) — đã đưa vào "
-                  "theo dõi; PAID thì ghi sổ, còn mở thì chặn miner đó tới khi xong.")
         if len(holds) != len(held_live):
             g["unknown_escrow"] = holds                # kênh đã tìm thấy thay cho khoản giữ của nó
 
