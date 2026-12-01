@@ -3622,7 +3622,7 @@ def test_orphan_missing_from_a_working_explorer_is_found_on_chain_after_a_while(
     def chain(addr, wins):
         seen.append(wins)
         return rows
-    step(st, CLI(), now=NOW + 300, own_channels_fn=lambda a: [], chain_channels_fn=chain)
+    step(st, CLI(), now=NOW + 60, own_channels_fn=lambda a: [], chain_channels_fn=chain)
     assert seen == []                                                          # còn mới: chờ explorer
     logs = []
     step(st, RecoverCLI(), now=NOW + fd.ORPHAN_CHAIN_AFTER_SEC + 60, own_channels_fn=lambda a: [],
@@ -3631,3 +3631,16 @@ def test_orphan_missing_from_a_working_explorer_is_found_on_chain_after_a_while(
     pend = [p for p in st[fd.KEY]["pending"] if p.get("channel") == CH]
     assert pend and "chain" in pend[0]["error"] and pend[0]["max_flop"] == "2"
     assert any("explorer không có kênh của phiên bị ngắt" in m for m in logs)
+
+
+def test_failed_channel_recovery_starts_right_after_the_ack_deadline():
+    # Chain cho expireForceOpen sau 600 block (~10 phút). Trước đây agent chỉ thử từ phút 20, cách 30 phút.
+    assert fd.RECOVER_FIRST_SEC < fd.RECOVER_AFTER_SEC and 600 < fd.RECOVER_FIRST_SEC <= 720
+    assert fd.RECOVER_RETRY_SEC <= 600
+    st = _settle_unknown({})
+    early = RecoverCLI(recover=_expired(CH2))
+    step(st, early, explorer=_ExplorerDown(), now=NOW + 300, chain_channels_fn=lambda a, s: [])
+    assert early.recover_calls == []                                           # trước hạn chót: chưa thử
+    cli = RecoverCLI(recover=_expired(CH2))
+    step(st, cli, explorer=_ExplorerDown(), now=NOW + fd.RECOVER_FIRST_SEC + 30, chain_channels_fn=lambda a, s: [])
+    assert len(cli.recover_calls) == 1 and CH2 not in [p["channel"] for p in st[fd.KEY]["pending"]]
