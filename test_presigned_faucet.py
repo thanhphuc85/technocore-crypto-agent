@@ -102,7 +102,7 @@ def test_busy_faucet_retries_every_20s_bounded_then_keeps_the_same_nonce():
                  txs_fn=lambda a: [], sleep=naps.append, log=lambda m: None)
     assert out == "busy-retry-later" and len(sent) == sp.TRIES and naps == [sp.PAUSE_SEC] * (sp.TRIES - 1)
     assert len({b["nonce"] for b in sent}) == 1 and st["pending"] == sent[0]["nonce"]
-    assert st["next_ts"] == now + sp.TRANSIENT_WAIT
+    assert st["next_ts"] == now + sp.BUSY_WAIT
     sent2 = []                                                  # lượt lịch sau: CÙNG nonce dù đã có khung mới hơn
     sp.run(_doc(), st, now + 3700, get=_get, post=_post([(200, {"success": True, "txHash": "0x1"})], sent2),
            txs_fn=lambda a: [])

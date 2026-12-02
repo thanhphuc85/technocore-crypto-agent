@@ -38,6 +38,10 @@ TRIES = 15
 PAUSE_SEC = 20
 CLOSED_WAIT = 1800
 TRANSIENT_WAIT = 900
+# Faucet vẫn bận sau một đợt TRIES x PAUSE_SEC (~5 phút): hẹn lại tính từ ĐẦU đợt. 300 = đợt sau chạy ngay ở lượt lịch
+# kế tiếp (tác vụ máy 5 phút/lần) — gửi liên tục nhịp 20 giây, không nghỉ thêm. Testnet 02/12: 60 lần 503 trong 4
+# đợt (nghỉ 10 phút giữa các đợt) trong khi faucet vẫn trả ~7 lượt 10 FLOP/phút cho ví cũ: thử dày hơn = trúng sớm hơn.
+BUSY_WAIT = 300
 STALE_SLOT_SEC = 6 * 3600          # khung đã quá giờ lâu hơn chừng này thì bỏ qua (dùng khung mới hơn)
 # Cloudflare trước faucet chặn theo IP (429 trang HTML, "error code: 1015") khi gửi dày: KHÔNG phải faucet từ chối
 # (yêu cầu chưa tới faucet) -> giữ nguyên nonce, nghỉ chừng này rồi thử lại. Testnet 01/12 08:38Z: faucet trả 503
@@ -171,7 +175,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         state["next_ts"] = now + (max(60, wait) if wait is not None else (3600 if st == 429 else fac.REFUSE_MIN))
         state["last_refusal"] = f"{st}:{reason}"
         return f"refused:{st}:{reason}"
-    state["next_ts"] = now + TRANSIENT_WAIT           # vẫn bận sau ~5 phút: lượt lịch sau thử lại CÙNG nonce
+    state["next_ts"] = now + BUSY_WAIT                # vẫn bận sau ~5 phút: lượt lịch sau thử lại CÙNG nonce
     return "busy-retry-later"
 
 
