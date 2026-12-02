@@ -48,6 +48,9 @@ STALE_SLOT_SEC = 6 * 3600          # khung đã quá giờ lâu hơn chừng nà
 # "Faucet busy; retry with the same nonce" + Retry-After 1, nhưng thử lại sau ~1 giây thì lần thứ 4 đã bị Cloudflare
 # 429 -> nhịp 20 giây giữ nguyên.
 EDGE_LIMIT_WAIT = 900
+# Giờ hẹn sau khi bị Cloudflare chặn tính từ LÚC BỊ CHẶN (đầu lượt + các lần nghỉ đã ngủ) cộng biên này. 02/12: chặn lúc
+# 10:44:55Z (Retry-After 1 giờ) nhưng hẹn tính từ đầu lượt 10:44:30 -> 11:44:31 gửi sớm 24 giây, lại bị 429.
+EDGE_MARGIN_SEC = 60
 
 
 def wallet_txs(address: str):
@@ -132,6 +135,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         return "no-signature" if left else "no-signature:file-exhausted"
     state["pending"] = c["nonce"]
     queued = False
+    slept = 0                                           # giây đã ngủ trong lượt (giờ thật = now + slept)
     for i in range(TRIES):
         try:
             st, body, hdr = post(f"{base}{path}", {"address": addr, "nonce": c["nonce"], "signature": c["signature"]})
@@ -153,13 +157,14 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         if st == 429 and edge:
             # Cloudflare chặn tần suất theo IP: yêu cầu chưa tới faucet -> giữ nonce đang dở, nghỉ rồi thử lại.
             # Nếu faucet thật ra đã cấp (grant_pending trước đó), lượt sau thấy khoản nhận trên explorer.
-            state["next_ts"] = now + max(EDGE_LIMIT_WAIT, wait or 0)
+            state["next_ts"] = now + slept + max(EDGE_LIMIT_WAIT, wait or 0) + EDGE_MARGIN_SEC
             state["last_refusal"] = "429:edge-rate-limit"
             return "edge-rate-limited:429"
         if st >= 500 or st == 0 or reason in ("retry_later", "indexer_unavailable", "grant_pending", "faucet_busy"):
             log(f"[{i + 1}/{TRIES}] faucet bận ({st} {detail}) — chờ {PAUSE_SEC}s, giữ nguyên nonce")
             if i < TRIES - 1:
                 sleep(PAUSE_SEC)
+                slept += PAUSE_SEC
             continue
         # Kết quả cuối (4xx): nonce này xong; hẹn đúng giờ faucet báo, không có thì 1 giờ (429) hoặc 6 giờ.
         state.setdefault("used", []).append(c["nonce"])
