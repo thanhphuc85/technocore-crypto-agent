@@ -3644,3 +3644,75 @@ def test_failed_channel_recovery_starts_right_after_the_ack_deadline():
     cli = RecoverCLI(recover=_expired(CH2))
     step(st, cli, explorer=_ExplorerDown(), now=NOW + fd.RECOVER_FIRST_SEC + 30, chain_channels_fn=lambda a, s: [])
     assert len(cli.recover_calls) == 1 and CH2 not in [p["channel"] for p in st[fd.KEY]["pending"]]
+
+
+# --- cầu dao toàn ví (02/12: Flop Labs sắp cấm agent tự chọn miner trên testnet) ---------------------------------------
+
+def _refuse_all():
+    err = json.dumps({"ok": False, "code": "DIRECT_OPEN_DISABLED", "message": "self-selected miner not allowed"})
+    return MultiCLI(by_miner={m: (1, "", err) for m in (MINER, M2, M3)})
+
+
+def _clear_miner_waits(st):
+    for v in st[fd.KEY]["miners"].values():
+        v["wait_until"] = 0
+
+
+def test_consecutive_failures_across_miners_trip_the_breaker(monkeypatch, three_miners):
+    monkeypatch.setenv("FLOP_DIRECT_MAX_PER_RUN", "3")
+    offers = _offers_for(MINER, M2, M3)
+    st, alerts = {}, []
+    cli = _refuse_all()
+    step(st, cli, offers_fn=offers, alerts=alerts)
+    assert len(cli.sessions()) == 3 and st[fd.KEY]["fail_run"]["n"] == 3 and not alerts    # 3 < 4: chưa ngắt
+    _clear_miner_waits(st)
+    cli = _refuse_all()
+    r = step(st, cli, offers_fn=offers, alerts=alerts, now=NOW + 300)
+    g = st[fd.KEY]
+    assert r["outcome"] == "fail_breaker" and len(cli.sessions()) == 1                     # ngắt ngay phiên thứ 4
+    assert g["wait_why"] == "fail breaker" and g["wait_until"] == NOW + 300 + fd.FAIL_BREAKER_HOLD_SEC
+    assert len(alerts) == 1 and "LIỀN thất bại" in alerts[0] and "self-selected" in alerts[0]
+    assert "fail_run" in fd.durable_view(g)                                                 # sống qua mất cache
+    _clear_miner_waits(st)
+    assert step(st, MultiCLI(), offers_fn=offers, now=NOW + 600)["outcome"] == "backoff"   # không mở kênh nào
+    # Hết giờ nghỉ: thử MỘT phiên, vẫn lỗi -> ngắt lại, nghỉ gấp đôi, báo lần nữa.
+    t = g["wait_until"] + 1
+    _clear_miner_waits(st)
+    cli = _refuse_all()
+    r = step(st, cli, offers_fn=offers, alerts=alerts, now=t)
+    assert r["outcome"] == "fail_breaker" and len(cli.sessions()) == 1 and len(alerts) == 2
+    assert st[fd.KEY]["wait_until"] == t + 2 * fd.FAIL_BREAKER_HOLD_SEC
+    # Lần sau thành công -> gỡ hẳn.
+    t = st[fd.KEY]["wait_until"] + 1
+    _clear_miner_waits(st)
+    r = step(st, MultiCLI(), offers_fn=offers, now=t)
+    assert r["outcome"] == "opened" and "fail_run" not in st[fd.KEY]
+
+
+def test_breaker_ignores_failures_of_a_single_miner():
+    err = (1, "", json.dumps({"ok": False, "code": "SESSION_FAILED", "message": "no answer"}))
+    st, t, alerts = {}, NOW, []
+    for _ in range(6):
+        r = step(st, CLI(session=err), now=t, alerts=alerts)
+        assert r["outcome"] == "error"
+        t = mst(st)["wait_until"] + 1
+    assert st[fd.KEY]["fail_run"]["n"] == 6 and st[fd.KEY].get("wait_why") != "fail breaker" and not alerts
+
+
+def test_breaker_can_be_turned_off(monkeypatch, three_miners):
+    monkeypatch.setenv("FLOP_DIRECT_MAX_PER_RUN", "3")
+    monkeypatch.setenv("FLOP_DIRECT_FAIL_BREAKER", "0")
+    st = {}
+    step(st, _refuse_all(), offers_fn=_offers_for(MINER, M2, M3))
+    _clear_miner_waits(st)
+    cli = _refuse_all()
+    r = step(st, cli, offers_fn=_offers_for(MINER, M2, M3), now=NOW + 300)
+    assert len(cli.sessions()) == 3 and r["outcome"] != "fail_breaker" and st[fd.KEY].get("wait_why") != "fail breaker"
+
+
+def test_a_refunded_session_counts_but_a_failed_channel_is_not_counted_twice():
+    g, ms = {"stats": {}}, {}
+    fd._close_refunded(g, ms, {"channel": CH, "ts": NOW, "miner": MINER, "max_flop": "2"}, NOW)
+    assert g["fail_run"]["n"] == 1
+    fd._close_refunded(g, ms, {"channel": CH2, "ts": NOW, "miner": M2, "max_flop": "2", "error": "ack timeout"}, NOW)
+    assert g["fail_run"]["n"] == 1
