@@ -3915,3 +3915,29 @@ def test_unaffordable_fees_for_most_of_a_cycle_raise_fee_stuck(monkeypatch):
     alerts = [wd.observe_direct(w, {"outcome": "fee_stuck", "settled": 0}, now=NOW + i * 300,
                                 network="testnet")["alert"] for i in range(6)]
     assert alerts[-1]                                                         # không trung tính: báo động
+
+
+def test_max_flop_is_a_ceiling_one_session_takes_what_the_wallet_has(monkeypatch):
+    _fixed_auto(monkeypatch, "20")
+    monkeypatch.setenv("FLOP_DIRECT_FEE_RESERVE", "0.15")
+    cli = CLI()
+    assert step({}, cli, fee_fn=lambda: 0.05, balance_fn=lambda a: 10.41)["outcome"] == "opened"
+    assert _escrow(cli) == "10.09"                                    # 10.41 - 0.15 - 0.05 x 1.25 - 0.05 x 1.4 x 1.5
+    cli = CLI()
+    assert step({}, cli, fee_fn=lambda: 0.05, balance_fn=lambda a: 25)["outcome"] == "opened"
+    assert _escrow(cli) == "20"                                       # có dư (phần chừa hôm trước): gom vào một phiên
+
+
+def test_fixed_escrow_fits_the_rest_of_the_daily_cap_instead_of_skipping(monkeypatch):
+    # Một ngày UTC đã có phiên 10 (vd. phiên mở muộn của chu kỳ trước), trần 24: phiên kế còn 14 — trước đây với
+    # MAX_FLOP 20 bị chặn hẳn (daily_cap) và chu kỳ faucet đó không có chi.
+    _fixed_auto(monkeypatch, "20")
+    monkeypatch.setenv("FLOP_DIRECT_MAX_PER_DAY", "24")
+    day = time.strftime("%Y-%m-%d", time.gmtime(NOW))
+    st = {fd.KEY: {"day": {"day": day, "escrow": 10.0}}}
+    cli = CLI()
+    r = step(st, cli, fee_fn=lambda: 0.05, balance_fn=lambda a: 40)
+    assert r["outcome"] == "opened" and _escrow(cli) == "14"
+    cli = CLI()
+    r = step({fd.KEY: {"day": {"day": day, "escrow": 23.8}}}, cli, fee_fn=lambda: 0.05, balance_fn=lambda a: 40)
+    assert r["outcome"] == "daily_cap" and cli.sessions() == []      # còn 0.2 < phiên tối thiểu 0.5

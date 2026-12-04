@@ -2275,7 +2275,8 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
     # FLOP_DIRECT_MAX_FLOP) cần đủ cả phiên; escrow theo offer cần ít nhất `chunk` khi đang rải đều.
     if cfg["per_day"] > 0:
         fixed = cfg.get("max_flop") is not None and cfg.get("via") != "offer"
-        need = float(cfg["max_flop"]) if fixed else (chunk if paced else 0.0)
+        # Escrow cố định (đường force/auto) được thu cho vừa phần trần còn lại: chỉ cần chỗ cho phiên tối thiểu.
+        need = float(min(Decimal(str(cfg["max_flop"])), MIN_FIT_ESCROW)) if fixed else (chunk if paced else 0.0)
         room = float(limit) - float(ds["escrow"])
         if room <= 0 or room + 1e-9 < need:
             return done(cap_kind, reason=cap_reason())
@@ -2553,21 +2554,38 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                 last = ("unconfigured", "chưa có FLOP_DIRECT_MAX_FLOP và không đọc được offer để định escrow")
                 break
             per_session = float(max_flop)
-            if cfg["per_day"] > 0 and float(ds["escrow"]) + per_session > limit + 1e-9:
-                last = (cap_kind, cap_reason())
-                break
-            left_c = combined_left()
-            if left_c is not None and Decimal(max_flop) > left_c:
-                last = ("daily_cap", combined_reason())
-                break
-            av = avail()
-            if av is not None and Decimal(max_flop) > av:
-                if plan is None and cfg["via"] != "offer" and av >= MIN_FIT_ESCROW:
-                    # Escrow cố định lớn hơn số dư sau phí: chi hết phần đang có bằng một phiên nhỏ hơn.
-                    max_flop = _flop_str(av.quantize(Decimal("0.01"), rounding=ROUND_DOWN))
+            if plan is None and cfg["max_flop"] is not None and cfg["via"] != "offer":
+                # Escrow cố định (FLOP_DIRECT_MAX_FLOP là TRẦN): thu phiên cho vừa giới hạn chặt nhất — trần ngày còn lại,
+                # trần chung, số dư sau phí — thay vì bỏ cả phiên. Dưới MIN_FIT_ESCROW thì dừng với lý do của giới hạn đó.
+                fit, why = Decimal(str(max_flop)), None
+                if cfg["per_day"] > 0:
+                    room_d = Decimal(str(limit)) - Decimal(str(ds["escrow"]))
+                    if room_d < fit:
+                        fit, why = room_d, (cap_kind, cap_reason())
+                left_c = combined_left()
+                if left_c is not None and left_c < fit:
+                    fit, why = left_c, ("daily_cap", combined_reason())
+                av = avail()
+                if av is not None and av < fit:
+                    fit, why = av, ("low_balance", low_reason(max_flop))
+                if why is not None:
+                    if fit < MIN_FIT_ESCROW:
+                        last = why
+                        break
+                    max_flop = _flop_str(fit.quantize(Decimal("0.01"), rounding=ROUND_DOWN))
                     per_session = float(max_flop)
-                    log(f"[direct] số dư sau phí chỉ đủ escrow {max_flop} FLOP — thu phiên cho vừa")
-                else:
+                    log(f"[direct] {'số dư sau phí' if why[0] == 'low_balance' else 'phần trần còn lại'} chỉ đủ "
+                        f"escrow {max_flop} FLOP — thu phiên cho vừa")
+            else:
+                if cfg["per_day"] > 0 and float(ds["escrow"]) + per_session > limit + 1e-9:
+                    last = (cap_kind, cap_reason())
+                    break
+                left_c = combined_left()
+                if left_c is not None and Decimal(max_flop) > left_c:
+                    last = ("daily_cap", combined_reason())
+                    break
+                av = avail()
+                if av is not None and Decimal(max_flop) > av:
                     last = ("low_balance", low_reason(max_flop))
                     break
             # Lượt phải còn đủ thời gian cho CẢ thời hạn kênh (+ nạp keystore nếu chưa): bị ngắt trước khi SDK tự thu
