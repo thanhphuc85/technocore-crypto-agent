@@ -669,6 +669,7 @@ FEE_SAFETY = Decimal("1.25")         # escrow chừa phí ước tính x hệ s�
 REFUND_FEE_RATIO = Decimal("1.4")
 REFUND_SAFETY = Decimal("1.5")
 FAUCET_CYCLE_SEC = 26 * 3600         # faucet cấp lại mỗi 24h (+ chậm do faucet bận)
+FEE_STUCK_SEC = 20 * 3600            # có tiền mà phí quá cao để mở suốt chừng này, chu kỳ chưa chi: báo (fee_stuck)
 FORCE_AFTER_OK_SEC = 20 * 3600       # phiên thành công gần hơn chừng này: chu kỳ đã có chi, không ép mở lúc phí cao
 FEE_LAST_MAX_AGE_SEC = 2 * 3600     # RPC lỗi: dùng phí đọc gần nhất nếu chưa quá chừng này
 MIN_FIT_ESCROW = Decimal("0.5")      # escrow thu nhỏ theo số dư dưới mức này thì thôi (= mức chi tối thiểu để faucet
@@ -1338,6 +1339,19 @@ def own_rate(st: dict, now: int) -> tuple:
     hist = [h for h in ((st or {}).get("own_hist") or []) if isinstance(h, list) and len(h) == 2]
     recent = [h for h in hist if 0 <= now - int(h[0] or 0) <= OWN_HISTORY_SEC]
     return sum(1 for h in recent if h[1]), len(recent)
+
+
+def cycle_spent(g: dict, ms: dict, now: int, window: int) -> bool:
+    """Ví đã có chi TÍNH ĐƯỢC trong `window` giây: một kênh PAID (own_hist), hoặc một phiên CLI báo xong mà kênh còn
+    chờ đối soát. Phiên "xong" rồi bị HOÀN thì không tính — kênh hoàn không phải chi (và có thể không đủ để faucet cấp
+    lại)."""
+    paid = [int(h[0] or 0) for st in (ms or {}).values() if isinstance(st, dict)
+            for h in (st.get("own_hist") or []) if isinstance(h, list) and len(h) == 2 and h[1]]
+    if any(0 <= now - t < window for t in paid):
+        return True
+    waiting = any(isinstance(p, dict) and p.get("channel") and not p.get("error") for p in (g.get("pending") or []))
+    ok = max([int(st.get("own_ok") or 0) for st in (ms or {}).values() if isinstance(st, dict)] or [0])
+    return waiting and bool(ok) and 0 <= now - ok < window
 
 
 def miner_status_bad(info) -> str:
@@ -2298,8 +2312,7 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
             high = fmax > 0 and fee_est > fmax
             # Đã có phiên chi thành công trong chu kỳ faucet này (vd. phần chừa phí còn lại sau phiên PAID): không cần
             # ép mở lúc phí cao — chỉ mở khi phí xuống thấp.
-            last_ok = max([int(v.get("own_ok") or 0) for v in ms.values() if isinstance(v, dict)] or [0])
-            recent_ok = bool(last_ok) and 0 <= now - last_ok < FORCE_AFTER_OK_SEC
+            recent_ok = cycle_spent(g, ms, now, FORCE_AFTER_OK_SEC)
             if high and (now - since < wait_max or recent_ok):
                 g["fee_wait"] = {"since": since, "fee": float(fee_est)}
                 left_h = (wait_max - (now - since)) / 3600
@@ -2308,9 +2321,11 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                                                    else f"(còn tối đa {max(0.0, left_h):.1f}h rồi mở luôn)")))
             if av0 is not None and av0 < MIN_FIT_ESCROW:
                 # Có tiền nhưng chừa phí mở + phí hoàn xong không còn đủ một phiên: chờ phí xuống (hệ số dao động
-                # mạnh từng phút), KHÔNG báo "hết tiền".
+                # mạnh từng phút), KHÔNG báo "hết tiền" — trừ khi đã kẹt quá FEE_STUCK_SEC mà chu kỳ chưa có chi
+                # (faucet sắp/đã không cấp lại): fee_stuck, watchdog báo.
                 g["fee_wait"] = {"since": since, "fee": float(fee_est)}
-                return done("fee_wait", reason=(f"phí mở kênh ~{fee_est:.3f} FLOP: chừa phí mở + phí hoàn thì "
+                stuck = now - since >= FEE_STUCK_SEC and not recent_ok
+                return done("fee_stuck" if stuck else "fee_wait", reason=(f"phí mở kênh ~{fee_est:.3f} FLOP: chừa phí mở + phí hoàn thì "
                                                 f"{_flop_str(max(Decimal(0), raw).quantize(Decimal('0.01')))} FLOP "
                                                 "không còn đủ một phiên — chờ phí xuống"))
             if high:
@@ -2799,7 +2814,6 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
     if last[0] == "low_balance":
         # Ví cạn SAU khi đã chi thành công trong ~một chu kỳ faucet: đang chờ faucet cấp lại — đúng thiết kế, không
         # phải "không chi được" (watchdog không báo). Lâu hơn thế mà vẫn cạn thì faucet không về: giữ low_balance.
-        last_ok = max([int(v.get("own_ok") or 0) for v in ms.values() if isinstance(v, dict)] or [0])
-        if last_ok and 0 <= now - last_ok <= FAUCET_CYCLE_SEC:
+        if cycle_spent(g, ms, now, FAUCET_CYCLE_SEC):
             return done("faucet_wait", reason=last[1] or None)
     return done(last[0], reason=last[1] or None)

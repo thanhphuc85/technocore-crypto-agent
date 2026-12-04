@@ -3885,3 +3885,33 @@ def test_leftover_after_a_paid_session_waits_for_low_fees_without_forcing(monkey
     cli = CLI()
     r = step(st, cli, fee_fn=lambda: 1.0, balance_fn=lambda a: 20, now=later)
     assert r["outcome"] == "fee_wait" and "đã chi" in r["reason"] and cli.sessions() == []
+
+
+def test_a_session_that_ends_refunded_does_not_count_as_this_cycles_spend(monkeypatch):
+    # CLI báo xong nhưng kênh rốt cuộc bị HOÀN: chu kỳ faucet chưa có chi -> hết hạn chờ thì vẫn ép mở.
+    _fixed_auto(monkeypatch)
+    st = {}
+    assert step(st, CLI(), fee_fn=lambda: 0.05, balance_fn=lambda a: 30)["outcome"] == "opened"
+    assert fd.cycle_spent(st[fd.KEY], st[fd.KEY]["miners"], NOW + 60, fd.FORCE_AFTER_OK_SEC)   # còn chờ đối soát
+    st[fd.KEY]["fee_wait"] = {"since": NOW + 120}
+    t = NOW + 120 + fd.DEFAULT_FEE_WAIT_H * 3600
+    refunded = {CH: {"agent": ADDR, "status": "timedout", "paymentStatus": "REFUNDED", "observationHead": "finalized",
+                     "escrow": str(10 * 10 ** 18)}}
+    cli = CLI(session=(0, json.dumps({"ok": True, "channel": CH2}), ""))
+    st[fd.KEY].pop("wait_until", None)
+    st[fd.KEY].pop("fail_run", None)
+    r = step(st, cli, explorer=refunded, fee_fn=lambda: 1.0, balance_fn=lambda a: 30, now=t)
+    assert r["outcome"] == "opened" and len(cli.sessions()) == 1
+
+
+def test_unaffordable_fees_for_most_of_a_cycle_raise_fee_stuck(monkeypatch):
+    _fixed_auto(monkeypatch)
+    st = {}
+    assert step(st, CLI(), fee_fn=lambda: 4.75, balance_fn=lambda a: 10.41)["outcome"] == "fee_wait"
+    r = step(st, CLI(), fee_fn=lambda: 4.75, balance_fn=lambda a: 10.41, now=NOW + fd.FEE_STUCK_SEC)
+    assert r["outcome"] == "fee_stuck"
+    import flop_watchdog as wd
+    w = {}
+    alerts = [wd.observe_direct(w, {"outcome": "fee_stuck", "settled": 0}, now=NOW + i * 300,
+                                network="testnet")["alert"] for i in range(6)]
+    assert alerts[-1]                                                         # không trung tính: báo động
