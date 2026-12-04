@@ -2567,7 +2567,8 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                     fit, why = left_c, ("daily_cap", combined_reason())
                 av = avail()
                 if av is not None and av < fit:
-                    fit, why = av, ("low_balance", low_reason(max_flop))
+                    # Escrow cố định là TRẦN: thiếu tiền nghĩa là dưới phiên TỐI THIỂU, không phải dưới MAX_FLOP.
+                    fit, why = av, ("low_balance", low_reason(min(Decimal(str(max_flop)), MIN_FIT_ESCROW)))
                 if why is not None:
                     if fit < MIN_FIT_ESCROW:
                         last = why

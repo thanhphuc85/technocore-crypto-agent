@@ -3941,3 +3941,9 @@ def test_fixed_escrow_fits_the_rest_of_the_daily_cap_instead_of_skipping(monkeyp
     cli = CLI()
     r = step({fd.KEY: {"day": {"day": day, "escrow": 23.8}}}, cli, fee_fn=lambda: 0.05, balance_fn=lambda a: 40)
     assert r["outcome"] == "daily_cap" and cli.sessions() == []      # còn 0.2 < phiên tối thiểu 0.5
+
+
+def test_low_balance_message_names_the_minimum_session_not_the_ceiling(monkeypatch):
+    _fixed_auto(monkeypatch, "20")
+    r = step({}, CLI(), fee_fn=lambda: 0.05, balance_fn=lambda a: 0.4)
+    assert r["outcome"] == "low_balance" and "< 0.5 FLOP" in r["reason"] and "20 FLOP" not in r["reason"]
