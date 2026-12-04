@@ -411,6 +411,13 @@ jobs:
           FLOP_DIRECT_PACE: ${{ vars.FLOP_DIRECT_PACE }}
           # FLOP chừa lại cho phí giao dịch khi thu escrow theo số dư ví (mặc định 0.5).
           FLOP_DIRECT_FEE_RESERVE: ${{ vars.FLOP_DIRECT_FEE_RESERVE }}
+          # Phí mạng theo độ tắc: phí mở kênh ước tính > FEE_MAX (mặc định 0.3 FLOP; 0 = không chờ) thì chờ lượt sau,
+          # tối đa FEE_WAIT_H giờ (mặc định 16) kể từ lúc ví có tiền; FEE_PER_MULT = FLOP phí mỗi đơn vị hệ số (0.011).
+          FLOP_DIRECT_FEE_MAX: ${{ vars.FLOP_DIRECT_FEE_MAX }}
+          FLOP_DIRECT_FEE_WAIT_H: ${{ vars.FLOP_DIRECT_FEE_WAIT_H }}
+          FLOP_DIRECT_FEE_PER_MULT: ${{ vars.FLOP_DIRECT_FEE_PER_MULT }}
+          # Cầu dao toàn ví: N phiên liền thất bại trên >= 2 miner -> ngừng mở kênh (mặc định 4; 0 = tắt).
+          FLOP_DIRECT_FAIL_BREAKER: ${{ vars.FLOP_DIRECT_FAIL_BREAKER }}
           # Hạn riêng của bước mua trực tiếp (giây từ đầu lượt, mặc định 1020, trần 1080): phiên phải sống quá
           # maxDuration của kênh để SDK tự thu hồi kênh hỏng.
           FLOP_DIRECT_RUN_BUDGET_SEC: ${{ vars.FLOP_DIRECT_RUN_BUDGET_SEC }}
