@@ -3716,3 +3716,79 @@ def test_a_refunded_session_counts_but_a_failed_channel_is_not_counted_twice():
     assert g["fail_run"]["n"] == 1
     fd._close_refunded(g, ms, {"channel": CH2, "ts": NOW, "miner": M2, "max_flop": "2", "error": "ack timeout"}, NOW)
     assert g["fail_run"]["n"] == 1
+
+
+# --- phí mạng theo độ tắc: mở kênh lúc phí thấp, escrow chừa đủ phí ---------------------------------------
+
+def _fixed_auto(monkeypatch, max_flop="10"):
+    monkeypatch.setenv("FLOP_DIRECT_VIA", "auto")
+    monkeypatch.setenv("FLOP_DIRECT_ALLOW_FORCE", "on")
+    monkeypatch.setenv("FLOP_DIRECT_MAX_FLOP", max_flop)
+
+
+def _escrow(cli):
+    cmd = cli.sessions()[0]["cmd"]
+    return cmd[cmd.index("--max-flop") + 1]
+
+
+def test_high_network_fee_waits_then_opens_after_the_wait_limit(monkeypatch):
+    _fixed_auto(monkeypatch)
+    cli, st = CLI(), {}
+    r = step(st, cli, fee_fn=lambda: 2.5, balance_fn=lambda a: 30)
+    assert r["outcome"] == "fee_wait" and "2.500" in r["reason"] and cli.sessions() == []
+    assert st[fd.KEY]["fee_wait"]["since"] == NOW
+    later = NOW + fd.DEFAULT_FEE_WAIT_H * 3600 - 60
+    assert step(st, cli, fee_fn=lambda: 2.5, balance_fn=lambda a: 30, now=later)["outcome"] == "fee_wait"
+    r = step(st, cli, fee_fn=lambda: 2.5, balance_fn=lambda a: 30, now=NOW + fd.DEFAULT_FEE_WAIT_H * 3600)
+    assert r["outcome"] == "opened" and len(cli.sessions()) == 1 and "fee_wait" not in st[fd.KEY]
+
+
+def test_low_network_fee_opens_at_once(monkeypatch):
+    _fixed_auto(monkeypatch)
+    cli = CLI()
+    assert step({}, cli, fee_fn=lambda: 0.05, balance_fn=lambda a: 30)["outcome"] == "opened"
+    assert _escrow(cli) == "10"
+
+
+def test_escrow_shrinks_to_what_is_left_after_the_fee(monkeypatch):
+    # 04/12: ví 10.41 FLOP, phí ~2.5: escrow cố định 10 không mở được (thiếu tiền trả phí) -> mở với phần còn lại.
+    _fixed_auto(monkeypatch)
+    monkeypatch.setenv("FLOP_DIRECT_FEE_RESERVE", "0.15")
+    monkeypatch.setenv("FLOP_DIRECT_FEE_MAX", "0")                   # không chờ: chỉ kiểm phần thu escrow
+    cli = CLI()
+    r = step({}, cli, fee_fn=lambda: 2.5, balance_fn=lambda a: 10.41)
+    assert r["outcome"] == "opened" and _escrow(cli) == "7.13"        # 10.41 - 0.15 - 2.5 x 1.25
+
+
+def test_no_funds_does_not_start_the_fee_wait_clock(monkeypatch):
+    _fixed_auto(monkeypatch)
+    cli, st = CLI(), {fd.KEY: {"fee_wait": {"since": NOW - 30 * 3600}}}
+    r = step(st, cli, fee_fn=lambda: 2.5, balance_fn=lambda a: 0.4)
+    assert r["outcome"] == "low_balance" and cli.sessions() == [] and "fee_wait" not in st[fd.KEY]
+    # Faucet về: giờ chờ tính từ lúc này, không mở ngay chỉ vì mốc cũ.
+    assert step(st, cli, fee_fn=lambda: 2.5, balance_fn=lambda a: 10.4, now=NOW + 300)["outcome"] == "fee_wait"
+
+
+def test_fee_gate_can_be_turned_off_and_survives_a_bad_fee_reader(monkeypatch):
+    _fixed_auto(monkeypatch)
+    monkeypatch.setenv("FLOP_DIRECT_FEE_MAX", "0")
+    assert step({}, CLI(), fee_fn=lambda: 50, balance_fn=lambda a: 80)["outcome"] == "opened"
+    monkeypatch.delenv("FLOP_DIRECT_FEE_MAX")
+
+    def boom():
+        raise RuntimeError("rpc down")
+    cli = CLI()
+    assert step({}, cli, fee_fn=boom, balance_fn=lambda a: 30)["outcome"] == "opened" and _escrow(cli) == "10"
+
+
+def test_chain_open_fee_reads_the_fee_multiplier():
+    mult = 240 * 10 ** 18                                              # FixedU128 = 240.0
+    raw = "0x" + mult.to_bytes(16, "little").hex()
+    seen = []
+
+    def call(method, params):
+        seen.append((method, params))
+        return raw
+    fee = fd.chain_open_fee(call)
+    assert seen == [("state_getStorage", [fd.FEE_MULT_KEY])] and abs(float(fee) - 240 * float(fd.FEE_PER_MULT)) < 1e-9
+    assert fd.chain_open_fee(lambda m, p: None) is None and fd.chain_open_fee(lambda m, p: "0x") is None

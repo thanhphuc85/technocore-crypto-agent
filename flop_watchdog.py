@@ -139,10 +139,10 @@ def unmark_alert(state: dict, key: str, prev) -> None:
 
 DIRECT_KEY = "real_spend_watch_direct"
 # Mua trực tiếp: "đã mở phiên, chờ explorer ghi PAID" (opened), chạm nhịp trải đều (paced) và trần ngày
-# (daily_cap, phanh operator đặt) là ĐÚNG THIẾT KẾ. Còn lại — low_balance (ví hết FLOP), no_offer (miner chưa/không
+# (daily_cap, phanh operator đặt), chờ phí mạng thấp (fee_wait, tự mở sau FLOP_DIRECT_FEE_WAIT_H) là ĐÚNG THIẾT KẾ. Còn lại — low_balance (ví hết FLOP), no_offer (miner chưa/không
 # còn offer), pending (đủ kênh chờ explorer), run_budget, backoff, hold_unknown, error, unconfigured... — kéo dài
 # là không chi được: phải báo. "opened" mãi mà không PAID thì kênh chờ dồn tới FLOP_DIRECT_MAX_PENDING -> "pending".
-_DIRECT_NEUTRAL = r"direct/(opened|paced|daily_cap)$"
+_DIRECT_NEUTRAL = r"direct/(opened|paced|daily_cap|fee_wait)$"
 _DIRECT_HINT = ("→ Xem dòng [direct] trong log run. low_balance = cần nhận faucet; no_offer = miner chưa/không còn "
                 "công bố offer; pending = kênh chờ explorer ghi PAID quá nhiều.")
 

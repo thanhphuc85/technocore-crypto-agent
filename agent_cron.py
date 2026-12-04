@@ -6069,7 +6069,9 @@ def direct_session_step(state: dict, private_key, now: int) -> str:
             # Explorer sập: đọc thẳng chain (image CLI, không seed) để tìm kênh mồ côi và vẫn lấy lại escrow kênh lỗi.
             chain_channels_fn=lambda a, wins: flop_direct.chain_own_channels(a, wins, network=network),
             # Trước mỗi phiên: endpoint miner còn trả lời info-proof (ready, đúng tài khoản/mạng/model) — không tốn FLOP.
-            ready_fn=lambda m: direct_miner_ready(m, testnet))
+            ready_fn=lambda m: direct_miner_ready(m, testnet),
+            # Phí mạng theo độ tắc (hệ số phí trên chain): mở kênh lúc phí thấp, escrow chừa đủ phí.
+            fee_fn=(lambda: flop_direct.chain_open_fee(rpc_call)) if rpc_url else None)
         direct_kv_persist(state, private_key)
         save_state({flop_direct.KEY: state.get(flop_direct.KEY)})
         global _DIRECT_LAST
