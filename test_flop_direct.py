@@ -3751,13 +3751,14 @@ def test_low_network_fee_opens_at_once(monkeypatch):
 
 
 def test_escrow_shrinks_to_what_is_left_after_the_fee(monkeypatch):
-    # 04/12: ví 10.41 FLOP, phí ~2.5: escrow cố định 10 không mở được (thiếu tiền trả phí) -> mở với phần còn lại.
+    # 04/12: ví 10.41 FLOP, phí ~2.5: escrow cố định 10 không mở được (thiếu tiền trả phí) -> mở với phần còn lại,
+    # sau khi chừa cả phí MỞ lẫn phí HOÀN (kênh hỏng thì ví vẫn trả được giao dịch lấy lại escrow).
     _fixed_auto(monkeypatch)
     monkeypatch.setenv("FLOP_DIRECT_FEE_RESERVE", "0.15")
     monkeypatch.setenv("FLOP_DIRECT_FEE_MAX", "0")                   # không chờ: chỉ kiểm phần thu escrow
     cli = CLI()
     r = step({}, cli, fee_fn=lambda: 2.5, balance_fn=lambda a: 10.41)
-    assert r["outcome"] == "opened" and _escrow(cli) == "7.13"        # 10.41 - 0.15 - 2.5 x 1.25
+    assert r["outcome"] == "opened" and _escrow(cli) == "1.88"        # 10.41 - 0.15 - 2.5 x 1.25 - 2.5 x 1.4 x 1.5
 
 
 def test_no_funds_does_not_start_the_fee_wait_clock(monkeypatch):
@@ -3772,7 +3773,7 @@ def test_no_funds_does_not_start_the_fee_wait_clock(monkeypatch):
 def test_fee_gate_can_be_turned_off_and_survives_a_bad_fee_reader(monkeypatch):
     _fixed_auto(monkeypatch)
     monkeypatch.setenv("FLOP_DIRECT_FEE_MAX", "0")
-    assert step({}, CLI(), fee_fn=lambda: 50, balance_fn=lambda a: 80)["outcome"] == "opened"
+    assert step({}, CLI(), fee_fn=lambda: 5, balance_fn=lambda a: 80)["outcome"] == "opened"
     monkeypatch.delenv("FLOP_DIRECT_FEE_MAX")
 
     def boom():
@@ -3792,3 +3793,22 @@ def test_chain_open_fee_reads_the_fee_multiplier():
     fee = fd.chain_open_fee(call)
     assert seen == [("state_getStorage", [fd.FEE_MULT_KEY])] and abs(float(fee) - 240 * float(fd.FEE_PER_MULT)) < 1e-9
     assert fd.chain_open_fee(lambda m, p: None) is None and fd.chain_open_fee(lambda m, p: "0x") is None
+
+
+def test_escrow_always_leaves_the_refund_fee_in_the_wallet(monkeypatch):
+    _fixed_auto(monkeypatch)
+    monkeypatch.setenv("FLOP_DIRECT_FEE_RESERVE", "0")
+    monkeypatch.setenv("FLOP_DIRECT_FEE_MAX", "0")
+    for fee, bal in ((0.05, 10.41), (1.2, 10.41), (2.5, 12)):
+        cli = CLI()
+        assert step({}, cli, fee_fn=lambda f=fee: f, balance_fn=lambda a, b=bal: b)["outcome"] == "opened"
+        left = bal - float(_escrow(cli)) - fee * float(fd.FEE_SAFETY)
+        assert left >= fee * float(fd.REFUND_FEE_RATIO) - 1e-9          # vẫn trả được timeout khi kênh hỏng
+
+
+def test_too_little_left_after_both_fees_opens_nothing(monkeypatch):
+    _fixed_auto(monkeypatch)
+    monkeypatch.setenv("FLOP_DIRECT_FEE_MAX", "0")
+    cli = CLI()
+    assert step({}, cli, fee_fn=lambda: 4.75, balance_fn=lambda a: 10.41)["outcome"] == "low_balance"
+    assert cli.sessions() == []
