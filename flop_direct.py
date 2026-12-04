@@ -657,11 +657,19 @@ def rpc_not_ready_reason(call, now_ms) -> str:
 # FLOP_DIRECT_FEE_WAIT_H giờ (tính từ lúc ví có tiền để chi) thì mở luôn — faucet chỉ cấp lại khi đã chi kể từ lần trước.
 # Escrow (FLOP_DIRECT_MAX_FLOP cố định) thu cho vừa số dư sau phí, không gọi CLI để nhận "không đủ tiền trả phí".
 FEE_MULT_KEY = "0x3f1467a096bcd71a5b6a0c8155e208103f2edf3bdf381debe331ab7446addfdc"  # TransactionPayment.NextFeeMultiplier
-FEE_PER_MULT = Decimal("0.011")      # FLOP phí MỞ kênh mỗi đơn vị hệ số (đo 04/12: forceOpen 0.0077, offer 0.0108)
+FEE_PER_MULT = Decimal("0.011")      # FLOP phí MỞ kênh mỗi đơn vị hệ số (đo 04/12 theo hệ số block cha: forceOpen
+                                     # 0.00792, openChannelWithProfiledOffer 0.01107, timeout 0.01502)
 DEFAULT_FEE_MAX = Decimal("0.3")     # FLOP_DIRECT_FEE_MAX (0 = không chờ phí thấp)
 DEFAULT_FEE_WAIT_H = 16              # FLOP_DIRECT_FEE_WAIT_H
 FEE_SAFETY = Decimal("1.25")         # escrow chừa phí ước tính x hệ số này (hệ số đổi giữa lúc đọc và lúc vào block)
-MIN_FIT_ESCROW = Decimal("1")        # escrow thu nhỏ theo số dư dưới mức này thì thôi (low_balance)
+# Kênh hỏng: lấy lại escrow cần MỘT giao dịch nữa (timeout ~1.36 lần phí mở theo offer, đắt nhất trong các đường hoàn)
+# do CHÍNH ví trả phí. Mở kênh đến cạn ví thì kênh hỏng nằm khoá tới khi ví có tiền lại — mà faucet có thể chỉ cấp lại
+# khi ví đã có phiên chi thành công. Escrow luôn chừa đủ phí hoàn (x REFUND_SAFETY vì phải trả sau 10-20 phút, hệ số
+# có thể đã lên). Phần chừa không mất: phiên PAID thì nó ở lại ví, thành escrow của phiên hôm sau.
+REFUND_FEE_RATIO = Decimal("1.4")
+REFUND_SAFETY = Decimal("1.5")
+MIN_FIT_ESCROW = Decimal("0.5")      # escrow thu nhỏ theo số dư dưới mức này thì thôi (= mức chi tối thiểu để faucet
+                                     # cấp lại, minimumRefillSpendFlop)
 
 
 def fee_per_mult() -> Decimal:
@@ -2266,7 +2274,7 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
         if fee_est is not None and (not fee_est.is_finite() or fee_est < 0):
             fee_est = None
     if fee_est is not None:
-        bal["fee"] = fee_est * FEE_SAFETY
+        bal["fee"] = fee_est * FEE_SAFETY + fee_est * REFUND_FEE_RATIO * REFUND_SAFETY   # phí mở + phí hoàn nếu hỏng
         out["fee_est"] = float(fee_est)
         fmax, wait_max = fee_gate_cfg()
         av0 = avail()
