@@ -3806,9 +3806,82 @@ def test_escrow_always_leaves_the_refund_fee_in_the_wallet(monkeypatch):
         assert left >= fee * float(fd.REFUND_FEE_RATIO) - 1e-9          # vẫn trả được timeout khi kênh hỏng
 
 
-def test_too_little_left_after_both_fees_opens_nothing(monkeypatch):
+def test_too_little_left_after_both_fees_waits_instead_of_reporting_no_funds(monkeypatch):
     _fixed_auto(monkeypatch)
     monkeypatch.setenv("FLOP_DIRECT_FEE_MAX", "0")
     cli = CLI()
-    assert step({}, cli, fee_fn=lambda: 4.75, balance_fn=lambda a: 10.41)["outcome"] == "low_balance"
-    assert cli.sessions() == []
+    r = step({}, cli, fee_fn=lambda: 4.75, balance_fn=lambda a: 10.41)
+    assert r["outcome"] == "fee_wait" and "chờ phí xuống" in r["reason"] and cli.sessions() == []
+
+
+def test_fee_wait_clock_starts_when_the_faucet_lands_even_if_fees_are_unaffordable(monkeypatch):
+    # Phí cao tới mức chừa phí xong không đủ một phiên: vẫn là "có tiền, chờ phí" — đồng hồ 12h chạy từ lúc faucet về.
+    _fixed_auto(monkeypatch)
+    cli, st = CLI(), {}
+    assert step(st, cli, fee_fn=lambda: 4.75, balance_fn=lambda a: 10.41)["outcome"] == "fee_wait"
+    assert st[fd.KEY]["fee_wait"]["since"] == NOW
+    r = step(st, cli, fee_fn=lambda: 1.0, balance_fn=lambda a: 10.41, now=NOW + 3600)
+    assert r["outcome"] == "fee_wait" and st[fd.KEY]["fee_wait"]["since"] == NOW
+    r = step(st, cli, fee_fn=lambda: 1.0, balance_fn=lambda a: 10.41, now=NOW + fd.DEFAULT_FEE_WAIT_H * 3600)
+    assert r["outcome"] == "opened" and len(cli.sessions()) == 1
+
+
+def test_empty_wallet_after_a_successful_session_is_waiting_for_the_faucet(monkeypatch):
+    _fixed_auto(monkeypatch)
+    st = {}
+    assert step(st, CLI(), fee_fn=lambda: 0.05, balance_fn=lambda a: 10.41)["outcome"] == "opened"
+    r = step(st, CLI(), fee_fn=lambda: 0.05, balance_fn=lambda a: 0.41, now=NOW + 3600)
+    assert r["outcome"] == "faucet_wait"                                      # watchdog: đúng thiết kế
+    r = step(st, CLI(), fee_fn=lambda: 0.05, balance_fn=lambda a: 0.41, now=NOW + fd.FAUCET_CYCLE_SEC + 60)
+    assert r["outcome"] == "low_balance"                                      # quá một chu kỳ mà vẫn cạn: báo
+
+
+def test_fee_reader_outage_reuses_the_last_reading(monkeypatch):
+    _fixed_auto(monkeypatch)
+    monkeypatch.setenv("FLOP_DIRECT_FEE_RESERVE", "0.15")
+    monkeypatch.setenv("FLOP_DIRECT_FEE_MAX", "0")
+    st = {}
+    step(st, CLI(), fee_fn=lambda: 2.5, balance_fn=lambda a: 0.3)              # chỉ ghi số đọc
+    cli = CLI()
+    r = step(st, cli, fee_fn=lambda: None, balance_fn=lambda a: 10.41, now=NOW + 600)
+    assert r["outcome"] == "opened" and _escrow(cli) == "1.88"                # như khi đọc được phí 2.5
+    cli = CLI()
+    r = step(st, cli, fee_fn=lambda: None, balance_fn=lambda a: 30, now=NOW + fd.FEE_LAST_MAX_AGE_SEC + 700)
+    assert r["outcome"] == "opened" and _escrow(cli) == "10"                  # số đọc quá cũ: không dùng
+
+
+def test_watchdog_treats_waiting_for_fees_or_faucet_as_by_design():
+    import flop_watchdog as wd
+    for outcome in ("fee_wait", "faucet_wait"):
+        st = {}
+        for i in range(10):
+            w = wd.observe_direct(st, {"outcome": outcome, "settled": 0}, now=NOW + i * 300, network="testnet")
+            assert w["alert"] is None
+    st = {}
+    alerts = [wd.observe_direct(st, {"outcome": "low_balance", "settled": 0}, now=NOW + i * 300,
+                                network="testnet")["alert"] for i in range(6)]
+    assert alerts[-1]
+
+
+def test_a_failed_forced_session_does_not_restart_the_fee_wait_clock(monkeypatch):
+    _fixed_auto(monkeypatch)
+    err = json.dumps({"ok": False, "code": "SESSION_FAILED", "message": "miner refused"})
+    st, t_force = {}, NOW + fd.DEFAULT_FEE_WAIT_H * 3600
+    assert step(st, CLI(), fee_fn=lambda: 1.0, balance_fn=lambda a: 30)["outcome"] == "fee_wait"
+    step(st, CLI(session=(1, "", err)), fee_fn=lambda: 1.0, balance_fn=lambda a: 30, now=t_force)
+    assert st[fd.KEY]["fee_wait"]["since"] == NOW                           # vẫn quá hạn: lượt sau thử tiếp
+    st[fd.KEY]["miners"] = {}                                                 # bỏ nghỉ theo miner để thấy cổng phí
+    st[fd.KEY].pop("wait_until", None)
+    r = step(st, CLI(), fee_fn=lambda: 1.0, balance_fn=lambda a: 29, now=t_force + 600)
+    assert r["outcome"] == "opened" and "fee_wait" not in st[fd.KEY]
+
+
+def test_leftover_after_a_paid_session_waits_for_low_fees_without_forcing(monkeypatch):
+    _fixed_auto(monkeypatch)
+    st = {}
+    assert step(st, CLI(), fee_fn=lambda: 0.05, balance_fn=lambda a: 30)["outcome"] == "opened"
+    later = NOW + fd.DEFAULT_FEE_WAIT_H * 3600 + 3600                          # quá hạn chờ nhưng < 20h từ phiên OK
+    st[fd.KEY].setdefault("fee_wait", {"since": NOW + 60})
+    cli = CLI()
+    r = step(st, cli, fee_fn=lambda: 1.0, balance_fn=lambda a: 20, now=later)
+    assert r["outcome"] == "fee_wait" and "đã chi" in r["reason"] and cli.sessions() == []
