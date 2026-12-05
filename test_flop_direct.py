@@ -42,7 +42,7 @@ def env(monkeypatch, tmp_path):
     for k, v in {"FLOP_DIRECT_ENABLED": "on", "FLOP_DIRECT_MINER": MINER,
                  "FLOP_DIRECT_ENDPOINT": "https://miner.example", "FLOP_DIRECT_MODEL": "qwen/qwen2.5-0.5b-instruct",
                  "FLOP_WALLET_USE_DID": "on", "TESTNET_ENABLED": "true", "FLOP_DIRECT_MAX_PER_RUN": "1",
-                 "FLOP_DIRECT_MAX_TOKENS": "8", "FLOP_DIRECT_PACE": "off",
+                 "FLOP_DIRECT_MAX_TOKENS": "8", "FLOP_DIRECT_PACE": "off", "FLOP_DIRECT_FEE_WATCH_SEC": "0",
                  "TOKEN_LEDGER_FILE": str(tmp_path / "ledger.json")}.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(ac, "STATE_FILE", str(tmp_path / "state.json"))
@@ -4186,3 +4186,113 @@ def test_refund_reserve_multiple_sizes_the_escrow(monkeypatch):
 def test_workflow_passes_the_refund_reserve_variable():
     wf = open(os.path.join(os.path.dirname(__file__), ".github", "workflows", "agent_cron.yml"), encoding="utf-8").read()
     assert "FLOP_DIRECT_REFUND_RESERVE: ${{ vars.FLOP_DIRECT_REFUND_RESERVE }}" in wf
+
+
+# --- canh phí trong lượt (FLOP_DIRECT_FEE_WATCH_SEC) ------------------------------------------------------------------
+
+class _FakeTime:
+    """Đồng hồ giả cho vòng canh phí: sleep() đẩy giờ, không chờ thật."""
+    def __init__(self, t=float(NOW)):
+        self.t, self.slept = t, 0.0
+
+    def clock(self):
+        return self.t
+
+    def sleep(self, dt):
+        self.t += dt
+        self.slept += dt
+
+
+def _watch(monkeypatch, sec="240", fmax="1.3", reserve="1.4"):
+    _fixed_auto(monkeypatch)
+    monkeypatch.setenv("FLOP_DIRECT_FEE_MAX", fmax)
+    monkeypatch.setenv("FLOP_DIRECT_FEE_RESERVE", "0.15")
+    monkeypatch.setenv("FLOP_DIRECT_REFUND_RESERVE", reserve)
+    monkeypatch.setenv("FLOP_DIRECT_FEE_WATCH_SEC", sec)
+    return _FakeTime()
+
+
+def test_fee_watch_setting(monkeypatch):
+    for val, want in (("", 240), ("0", 0), ("90", 90), ("600", 600), ("601", 240), ("-1", 240), ("x", 240)):
+        monkeypatch.setenv("FLOP_DIRECT_FEE_WATCH_SEC", val)
+        assert fd.fee_watch_sec() == want
+
+
+def test_high_fee_run_watches_and_opens_the_moment_the_fee_dips(monkeypatch):
+    ft, logs = _watch(monkeypatch), []
+    # chốt 7.5 (cao), các lần đọc dồn: cao... rồi 1.0 ở lần thứ 30 (~58 s)
+    cli = CLI()
+    r = step({}, cli, fee_fn=_fees(7.5, *([7.5] * 29), 1.0, 9.0), balance_fn=lambda a: 10.41,
+             clock=ft.clock, sleep=ft.sleep, log=logs.append)
+    assert r["outcome"] == "opened" and len(cli.sessions()) == 1
+    # escrow chừa phí theo TRẦN 1.3: 10.41 - 0.15 - 1.3 x (1.25 + 1.4) = 6.815 -> 6.81
+    assert _escrow(cli) == "6.81"
+    assert r["fee_recheck"] == 1.0 and r["fee_watch"]["basis"] == 1.3 and r["fee_watch"]["low"] == 1.0
+    assert 55 <= ft.slept <= 62
+    assert any("canh phí tối đa" in m for m in logs) and any("phí xuống ~1.000" in m for m in logs)
+
+
+def test_watch_ends_without_a_dip_keeps_the_wait_clock_and_reports_the_lowest_fee(monkeypatch):
+    ft = _watch(monkeypatch, sec="60")
+    st, cli = {}, CLI()
+    r = step(st, cli, fee_fn=_fees(7.5, 3.0, 2.2, 5.0), balance_fn=lambda a: 10.41, clock=ft.clock, sleep=ft.sleep)
+    assert r["outcome"] == "fee_wait" and cli.sessions() == []
+    assert "canh phí" in r["reason"] and "~2.200" in r["reason"] and r["fee_watch"]["low"] == 2.2
+    assert 58 <= ft.slept <= 60 and st[fd.KEY]["fee_wait"]["since"] == NOW
+
+
+def test_watch_never_runs_into_the_time_the_session_needs(monkeypatch):
+    ft = _watch(monkeypatch, sec="600")
+    cli = CLI()
+    deadline = NOW + 900
+    r = step({}, cli, fee_fn=lambda: 7.5, balance_fn=lambda a: 10.41, clock=ft.clock, sleep=ft.sleep,
+             deadline=deadline)
+    assert r["outcome"] == "fee_wait" and cli.sessions() == []
+    assert 0 < ft.slept and ft.t <= deadline - fd.config()[0]["timeout"] - 30
+
+
+def test_watch_with_fee_reader_errors_does_not_open_blind(monkeypatch):
+    ft = _watch(monkeypatch, sec="20")
+    cli = CLI()
+    r = step({}, cli, fee_fn=_fees(7.5, RuntimeError("rpc")), balance_fn=lambda a: 10.41,
+             clock=ft.clock, sleep=ft.sleep)
+    assert r["outcome"] == "fee_wait" and cli.sessions() == []
+
+
+def test_watch_off_keeps_the_old_single_read_behaviour(monkeypatch):
+    ft = _watch(monkeypatch, sec="0")
+    cli = CLI()
+    r = step({}, cli, fee_fn=_fees(7.5, 1.0), balance_fn=lambda a: 10.41, clock=ft.clock, sleep=ft.sleep)
+    assert r["outcome"] == "fee_wait" and cli.sessions() == [] and ft.slept == 0 and "fee_watch" not in r
+
+
+def test_low_fee_at_the_gate_still_opens_without_waiting(monkeypatch):
+    ft = _watch(monkeypatch)
+    cli = CLI()
+    r = step({}, cli, fee_fn=lambda: 1.0, balance_fn=lambda a: 10.41, clock=ft.clock, sleep=ft.sleep)
+    assert r["outcome"] == "opened" and ft.slept == 0
+    # escrow theo phí THẬT khi phí đã thấp: 10.41 - 0.15 - 1.0 x 2.65 = 7.61
+    assert _escrow(cli) == "7.61"
+
+
+def test_forced_open_after_the_wait_limit_does_not_watch(monkeypatch):
+    ft = _watch(monkeypatch)
+    st, t = {}, NOW + 12 * 3600
+    monkeypatch.setenv("FLOP_DIRECT_FEE_WAIT_H", "12")
+    step(st, CLI(), fee_fn=lambda: 7.5, balance_fn=lambda a: 30, clock=ft.clock, sleep=ft.sleep)
+    cli, ft2 = CLI(), _FakeTime(float(t))
+    r = step(st, cli, fee_fn=lambda: 2.5, balance_fn=lambda a: 30, now=t, clock=ft2.clock, sleep=ft2.sleep,
+             miner_channels_fn=_paying(t))
+    assert r["outcome"] == "opened" and ft2.slept == 0 and "fee_watch" not in r
+
+
+def test_tiny_wallet_still_waits_even_with_watch(monkeypatch):
+    ft = _watch(monkeypatch)
+    cli = CLI()
+    r = step({}, cli, fee_fn=lambda: 7.5, balance_fn=lambda a: 3.07, clock=ft.clock, sleep=ft.sleep)
+    assert r["outcome"] == "fee_wait" and cli.sessions() == [] and ft.slept == 0
+
+
+def test_workflow_passes_the_fee_watch_variable():
+    wf = open(os.path.join(os.path.dirname(__file__), ".github", "workflows", "agent_cron.yml"), encoding="utf-8").read()
+    assert "FLOP_DIRECT_FEE_WATCH_SEC: ${{ vars.FLOP_DIRECT_FEE_WATCH_SEC }}" in wf
