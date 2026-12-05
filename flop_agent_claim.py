@@ -242,7 +242,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
                                                  else None, "tx": tx, "tier": str(body.get("tier") or "")[:20]})
             shown = f"{amt:g}" if amt is not None and amt <= MAX_AMOUNT else "?"
             return done("claimed", alert=(f"✅ Faucet testnet: nhận {shown} FLOP vào ví {address[:8]}…{address[-4:]} "
-                                          f"(tx {tx[:18]}…). Chưa có gateway testnet nên FLOP nằm chờ trong ví."),
+                                          f"(tx {tx[:18]}…). Agent sẽ mở kênh khi phí mạng thấp."),
                         retry=DAY + 120)
         if st == 401 and reason == "claim_signature_invalid":
             rec["nonce"] = None                                  # kết quả cuối -> nonce mới cho lượt sau
