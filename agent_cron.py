@@ -4872,6 +4872,19 @@ def _explorer_get(url, **kw):
     return last
 
 
+TESTNET_OFFER_FEED = "https://mailbox.testnet.flop.network"
+
+
+def _offer_feed(net: str, explorer: str) -> str:
+    """Nguồn session-offers (cho CLI qua FLOP_INDEXER_URL và để định cỡ escrow): FLOP_DIRECT_OFFER_INDEXER_URL nếu đặt
+    (https), testnet -> mailbox chính thức (docs "Send a request to a specific miner"; FLOPScan trả 404 cho
+    /api/session-offers từ 05/12 nên --via offer không tìm thấy offer nào), mạng khác -> explorer."""
+    v = os.environ.get("FLOP_DIRECT_OFFER_INDEXER_URL", "").strip().rstrip("/")
+    if v.startswith("https://"):
+        return v
+    return TESTNET_OFFER_FEED if _explorer_net(net) == "testnet" else explorer
+
+
 def _explorer_base(net: str) -> str:
     """Explorer của mạng đang chạy: FLOP_RADAR_EXPLORER_URL nếu đặt, không thì theo tên mạng."""
     if RADAR_EXPLORER.startswith("https://"):
@@ -5870,6 +5883,7 @@ def direct_session_step(state: dict, private_key, now: int) -> str:
         network = direct_network(testnet)
         prompts = _gateway_prompts(now, "")          # mỗi phiên một đề (flop_direct xoay theo prompt_idx)
         explorer = _explorer_base(network)
+        offer_feed = _offer_feed(network, explorer)
         direct_kv_hydrate(state, private_key)
         direct_day_floor_from_chain(state, private_key, now)
 
@@ -5906,7 +5920,7 @@ def direct_session_step(state: dict, private_key, now: int) -> str:
             block = head_block()
             params = {"miner": miner, "limit": "100", **({"model": model_hash} if model_hash else {}),
                       **({"minExpiry": str(block + 1)} if block is not None else {})}
-            r = _explorer_get(f"{explorer}/api/session-offers", params=params, headers={"User-Agent": UA}, timeout=15)
+            r = _explorer_get(f"{offer_feed}/api/session-offers", params=params, headers={"User-Agent": UA}, timeout=15)
             r.raise_for_status()
             d = r.json()
             rows = d.get("data") if isinstance(d, dict) and isinstance(d.get("data"), list) else []
@@ -6059,7 +6073,7 @@ def direct_session_step(state: dict, private_key, now: int) -> str:
             state, agent_key=private_key, now=now, prompts=prompts, network=network,
             fetch_channel=fetch_channel, book_fn=book if testnet else None, offers_fn=offers,
             price_fn=price, miner_cap_fn=miner_cap, balance_fn=balance,
-            indexer_url=explorer, own_channels_fn=own_channels,
+            indexer_url=offer_feed, own_channels_fn=own_channels,
             deny=direct_deny_list(PROACTIVE_DENY_DIDS),
             deadline=direct_deadline(), alert=_telegram_send, checkpoint=checkpoint,
             spend_room=lambda: combined_spend_room(state, now),

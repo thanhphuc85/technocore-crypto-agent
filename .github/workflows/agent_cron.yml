@@ -447,6 +447,8 @@ jobs:
           # Canh phí trong lượt: phí cao lúc đầu lượt thì đọc phí mỗi 2 giây tối đa chừng này giây (mặc định 240, trần 600;
           # 0 = tắt), chạm FEE_MAX là mở ngay — phí thấp chỉ kéo dài 10-20 giây.
           FLOP_DIRECT_FEE_WATCH_SEC: ${{ vars.FLOP_DIRECT_FEE_WATCH_SEC }}
+          # Nguồn offer ký của miner (https): trống = mailbox chính thức của testnet.
+          FLOP_DIRECT_OFFER_INDEXER_URL: ${{ vars.FLOP_DIRECT_OFFER_INDEXER_URL }}
           # Cầu dao toàn ví: N phiên liền thất bại trên >= 2 miner -> ngừng mở kênh (mặc định 4; 0 = tắt).
           FLOP_DIRECT_FAIL_BREAKER: ${{ vars.FLOP_DIRECT_FAIL_BREAKER }}
           # Hạn riêng của bước mua trực tiếp (giây từ đầu lượt, mặc định 1020, trần 1080): phiên phải sống quá

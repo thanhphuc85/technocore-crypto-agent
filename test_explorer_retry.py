@@ -73,3 +73,17 @@ def test_network_outage_also_fails_fast_and_expires(monkeypatch):
     host = "x"
     ac._EXPLORER_DOWN[host] = (0, "exc")                                 # hết hạn -> thử lại thật
     assert ac._explorer_get("https://x/api/a").status_code == 200 and host not in ac._EXPLORER_DOWN
+
+
+def test_offer_feed_testnet_uses_mailbox(monkeypatch):
+    import agent_cron as ac
+    monkeypatch.delenv("FLOP_DIRECT_OFFER_INDEXER_URL", raising=False)
+    assert ac._offer_feed("testnet", "https://testnet.flopscan.io") == "https://mailbox.testnet.flop.network"
+
+
+def test_offer_feed_override_and_other_networks(monkeypatch):
+    import agent_cron as ac
+    monkeypatch.setenv("FLOP_DIRECT_OFFER_INDEXER_URL", "https://flopmesh.com/")
+    assert ac._offer_feed("testnet", "https://testnet.flopscan.io") == "https://flopmesh.com"
+    monkeypatch.setenv("FLOP_DIRECT_OFFER_INDEXER_URL", "http://insecure.example")
+    assert ac._offer_feed("devnet", "https://explorer.devnet.flop.network") == "https://explorer.devnet.flop.network"
