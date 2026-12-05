@@ -4144,3 +4144,45 @@ def test_escrow_recovery_without_a_fee_reading_is_unchanged():
     step(st, cli, explorer={CH2: _locked()}, now=NOW + fd.RECOVER_AFTER_SEC + 60,
          fee_fn=lambda: (_ for _ in ()).throw(RuntimeError("rpc")))
     assert len(cli.recover_calls) == 1
+
+
+# --- FLOP_DIRECT_REFUND_RESERVE: bật/tắt phần chừa phí hoàn ---------------------------------------------------------------
+
+@pytest.mark.parametrize("val,want", [("", "2.1"), ("on", "2.1"), ("ON", "2.1"), ("off", "0"), ("0", "0"),
+                                      ("1.4", "1.4"), ("-1", "2.1"), ("abc", "2.1"), ("nan", "2.1"), ("99", "2.1")])
+def test_refund_reserve_setting_parses_on_off_and_a_multiple(monkeypatch, val, want):
+    monkeypatch.setenv("FLOP_DIRECT_REFUND_RESERVE", val)
+    assert fd.refund_reserve_ratio() == Decimal(want)
+
+
+def _escrow_with_reserve(monkeypatch, setting, bal=3.07, fee=1.3):
+    _fixed_auto(monkeypatch)
+    monkeypatch.setenv("FLOP_DIRECT_FEE_MAX", "1.3")
+    monkeypatch.setenv("FLOP_DIRECT_FEE_RESERVE", "0.2")
+    if setting is not None:
+        monkeypatch.setenv("FLOP_DIRECT_REFUND_RESERVE", setting)
+    cli = CLI()
+    r = step({}, cli, fee_fn=lambda: fee, balance_fn=lambda a: bal)
+    return r, cli
+
+
+def test_refund_reserve_on_by_default_blocks_a_small_wallet(monkeypatch):
+    r, cli = _escrow_with_reserve(monkeypatch, None)
+    assert r["outcome"] == "fee_wait" and cli.sessions() == [] and "refund_reserve" not in r
+
+
+def test_refund_reserve_off_opens_with_only_the_open_fee_kept_back(monkeypatch):
+    r, cli = _escrow_with_reserve(monkeypatch, "off")
+    # 3.07 - 0.2 - 1.3 x 1.25 = 1.245 -> 1.24
+    assert r["outcome"] == "opened" and _escrow(cli) == "1.24" and r["refund_reserve"] == 0.0
+
+
+def test_refund_reserve_multiple_sizes_the_escrow(monkeypatch):
+    r, cli = _escrow_with_reserve(monkeypatch, "1.4", bal=10.41)
+    # 10.41 - 0.2 - 1.3 x (1.25 + 1.4) = 6.765 -> 6.76
+    assert r["outcome"] == "opened" and _escrow(cli) == "6.76" and r["refund_reserve"] == 1.4
+
+
+def test_workflow_passes_the_refund_reserve_variable():
+    wf = open(os.path.join(os.path.dirname(__file__), ".github", "workflows", "agent_cron.yml"), encoding="utf-8").read()
+    assert "FLOP_DIRECT_REFUND_RESERVE: ${{ vars.FLOP_DIRECT_REFUND_RESERVE }}" in wf
