@@ -668,6 +668,9 @@ FEE_SAFETY = Decimal("1.25")         # escrow chừa phí ước tính x hệ s�
 # có thể đã lên). Phần chừa không mất: phiên PAID thì nó ở lại ví, thành escrow của phiên hôm sau.
 REFUND_FEE_RATIO = Decimal("1.4")
 REFUND_SAFETY = Decimal("1.5")
+# Lấy lại escrow kênh hỏng chỉ khi escrow >= phí hoàn ước tính x hệ số này; không thì để kênh đó, chờ phí xuống (kênh
+# không mất — chỉ quá hạn). 05/12: kênh 1.58 FLOP, hệ số phí ~215 -> hoàn tốn ~3.2 FLOP, lỗ gấp đôi tiền lấy về.
+RECOVER_MIN_GAIN = Decimal("1.5")
 FAUCET_CYCLE_SEC = 26 * 3600         # faucet cấp lại mỗi 24h (+ chậm do faucet bận)
 FEE_STUCK_SEC = 20 * 3600            # có tiền mà phí quá cao để mở suốt chừng này, chu kỳ chưa chi: báo (fee_stuck)
 NEW_FUNDS_FLOP = Decimal("1")        # số dư tăng từ chừng này trở lên giữa hai lượt = tiền mới về: đồng hồ chờ phí tính lại
@@ -2016,6 +2019,34 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
         # Kênh chỉ chain biết đi TRƯỚC: chúng chỉ có ở lượt quét chain (mỗi CHAIN_SCAN_SEC); kênh đang theo dõi thì lượt
         # nào cũng được thử lại.
         to_recover = [c for c in to_recover if c in extra] + [c for c in to_recover if c not in extra]
+    # Phí hoàn đắt hơn escrow lấy về (hệ số phí cao): hoãn kênh đó, lượt sau (phí thấp) thử lại.
+    if to_recover and fee_fn is not None:
+        try:
+            fr = fee_fn()
+            fr = Decimal(str(fr)) if fr is not None else None
+        except Exception:
+            fr = None
+        if fr is not None and fr.is_finite() and fr > 0:
+            rfee = fr * REFUND_FEE_RATIO
+            esc_of = {}
+            for p in g["pending"]:
+                try:
+                    esc_of[str(p.get("channel") or "").lower()] = Decimal(str(p.get("max_flop") or p.get("escrow")))
+                except (ArithmeticError, ValueError, TypeError):
+                    pass
+            for cid, r in extra.items():
+                try:
+                    esc_of.setdefault(cid, _flop(r.get("escrow")))
+                except (ArithmeticError, ValueError, TypeError):
+                    pass
+            held = [c for c in to_recover
+                    if esc_of.get(str(c).lower()) is not None and esc_of[str(c).lower()] < rfee * RECOVER_MIN_GAIN]
+            if held:
+                out["recover_held"] = len(held)
+                log(f"[direct] hoãn lấy lại escrow {len(held)} kênh — phí hoàn ~{rfee:.3f} FLOP (hệ số phí đang cao) "
+                    f"quá đắt so với escrow (cần escrow >= {_flop_str((rfee * RECOVER_MIN_GAIN).quantize(Decimal('0.01')))}"
+                    " FLOP); thử lại khi phí xuống")
+                to_recover = [c for c in to_recover if c not in held]
     # Lấy lại escrow theo lô VỪA thời gian còn lại của lượt (mỗi kênh ~90 s + 150 s khởi động), không phải cả lô hoặc
     # không gì: trước đây điều kiện tính cho cả 8 kênh (870 s) mà bước này chạy khi lượt đã đi ~380/1020 s -> 7 kênh
     # PendingAck quá hạn bị bỏ qua MỖI lượt, không một dòng log (30/11).
@@ -2209,7 +2240,23 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
         h = health(m)
         if h[0] == "stale" and now - int(st.get("probe_at") or 0) < STALE_PROBE_SEC:
             return "stale"
+        if forced and not proven(m):
+            return "forced_unproven"
         return ""
+
+    def proven(m):
+        """Miner đáng tin để ÉP mở lúc phí cao: kênh gần nhất của nó trên explorer là PAID và ví chưa hỏng liên tiếp với
+        nó; explorer sập (không chấm được) thì chỉ miner vừa xong việc với chính ví. 05/12 bản fork ép mở ở phí ~5 FLOP,
+        miner không xác nhận: mất phí mở, escrow khoá chờ hoàn (phí hoàn còn đắt hơn)."""
+        st = mstate(m)
+        if int(st.get("fail_streak") or 0):
+            return False
+        h = health(m)
+        if h[0] == "ok":
+            return h[3] is True
+        if h[0] == "unknown":
+            return own_history_rank(st, now) == 0
+        return False
 
     day = time.strftime("%Y-%m-%d", time.gmtime(now))
     ds = g.get("day") if isinstance(g.get("day"), dict) and g["day"].get("day") == day else {"day": day, "escrow": 0.0}
@@ -2285,6 +2332,9 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
     # Phí mạng: đọc MỘT lần mỗi lượt (trước khi đọc số dư, để escrow chừa đủ phí).
     fee_est = None
     recheck_fw = None          # mở vì phí THẤP (không phải ép sau giờ chờ): đọc lại phí ngay trước khi gọi CLI
+    jump_fw = None             # mở dù phí cao (ép sau giờ chờ / tắt chốt): đọc lại phí, nhảy quá biên chừa phí thì bỏ lượt
+    forced = False             # ép mở lúc phí cao: chỉ dùng miner vừa trả PAID (phiên hỏng lúc này mất phí mở + phí hoàn)
+    stuck_forced = False
     if fee_fn is not None:
         try:
             fee_est = fee_fn()
@@ -2353,8 +2403,12 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
             if high:
                 log(f"[direct] phí mở kênh ~{fee_est:.3f} FLOP vẫn cao sau {(now - since) // 3600}h chờ — mở luôn "
                     "(faucet chỉ cấp lại khi ví đã chi)")
-            elif fmax > 0:
+                forced = True
+                stuck_forced = now - since >= FEE_STUCK_SEC
+            if fmax > 0 and not high:
                 recheck_fw = fw_new
+            else:
+                jump_fw = fw_new
 
     # Thứ tự thử: xoay vòng như cũ, rồi xếp ỔN ĐỊNH theo sức khoẻ — đang trả > chưa rõ/mới > ngừng trả; trong nhóm "đang
     # trả", miner có kênh PAID GẦN NHẤT đứng trước. Xếp theo SỐ kênh PAID trong 3 giờ (trước đây) để miner chạy nhiều mà
@@ -2439,6 +2493,10 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                     break
                 last = (why, f"miner {m['miner'][:8]}…: {why}")
             if pick is None:
+                if forced and any(blocked(x) == "forced_unproven" for x in miners):
+                    last = ("fee_stuck" if stuck_forced else "fee_wait",
+                            f"phí mở kênh ~{fee_est:.3f} FLOP vẫn cao — chỉ ép mở với miner vừa trả PAID, lượt này "
+                            "không có miner nào như vậy; chờ lượt sau")
                 break
             m, st = pick, mstate(pick)
             if ready_fn is not None and m.get("endpoint"):
@@ -2678,6 +2736,22 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                         g["fee_wait"] = dict(recheck_fw, fee=float(f2))
                         last = ("fee_wait", f"phí mở kênh vừa lên ~{f2:.3f} FLOP > {_flop_str(fmax)} ngay trước khi mở "
                                             "— chờ phí thấp lượt sau")
+                        break
+            if jump_fw is not None and fee_fn is not None and fee_est is not None:
+                # Mở dù phí cao: CLI trả phí THẬT lúc gửi, escrow chỉ chừa phí ước tính x FEE_SAFETY. 05/12 bản fork ước
+                # ~2.7 FLOP nhưng hệ số đã nhảy gần gấp đôi lúc gửi -> mất ~5 FLOP. Nhảy quá biên đó thì bỏ lượt (lượt
+                # sau tính lại escrow theo phí mới); đọc lỗi thì giữ số ở chốt.
+                try:
+                    f2 = fee_fn()
+                    f2 = Decimal(str(f2)) if f2 is not None else None
+                except Exception:
+                    f2 = None
+                if f2 is not None and f2.is_finite() and f2 >= 0:
+                    out["fee_recheck"] = float(f2)
+                    if f2 > fee_est * FEE_SAFETY:
+                        g["fee_wait"] = dict(jump_fw, fee=float(f2))
+                        last = ("fee_wait", f"phí mở kênh vừa nhảy ~{fee_est:.3f} -> ~{f2:.3f} FLOP ngay trước khi mở, "
+                                            "quá phần escrow đã chừa — bỏ lượt, tính lại lượt sau")
                         break
             hp = health(m)
             if hp[0] == "stale":
