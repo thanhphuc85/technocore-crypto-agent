@@ -2283,6 +2283,7 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
 
     # Phí mạng: đọc MỘT lần mỗi lượt (trước khi đọc số dư, để escrow chừa đủ phí).
     fee_est = None
+    recheck_since = None       # mở vì phí THẤP (không phải ép sau giờ chờ): đọc lại phí ngay trước khi gọi CLI
     if fee_fn is not None:
         try:
             fee_est = fee_fn()
@@ -2332,6 +2333,8 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
             if high:
                 log(f"[direct] phí mở kênh ~{fee_est:.3f} FLOP vẫn cao sau {(now - since) // 3600}h chờ — mở luôn "
                     "(faucet chỉ cấp lại khi ví đã chi)")
+            elif fmax > 0:
+                recheck_since = since
 
     # Thứ tự thử: xoay vòng như cũ, rồi xếp ỔN ĐỊNH theo sức khoẻ — đang trả > chưa rõ/mới > ngừng trả; trong nhóm "đang
     # trả", miner có kênh PAID GẦN NHẤT đứng trước. Xếp theo SỐ kênh PAID trong 3 giờ (trước đây) để miner chạy nhiều mà
@@ -2646,6 +2649,23 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                 st["probe_at"] = now
                 last_paid = time.strftime("%d/%m %H:%MZ", time.gmtime(hp[2])) if hp[2] else "chưa từng"
                 log(f"[direct] thăm dò miner {m['miner'][:8]}… (không trả tiền cho ai từ {last_paid})")
+            # Hệ số phí dao động mạnh: 05/12 đo trên chain, sau lúc phí <= 0.6 thì ~60 giây sau phí trung vị đã 1.69,
+            # mà giữa lần đọc ở chốt phí và lúc CLI gửi giao dịch còn chọn miner (đọc explorer, có khi cả phút) và nạp
+            # khoá (kéo image). Đọc lại NGAY trước khi gọi CLI (CLI gửi giao dịch trong ~20 giây): phí đã vượt ngưỡng thì
+            # bỏ lượt này, giữ nguyên đồng hồ chờ. Đọc lỗi thì dùng số đọc ở chốt (mới vài chục giây).
+            if recheck_since is not None and fee_fn is not None:
+                try:
+                    f2 = fee_fn()
+                    f2 = Decimal(str(f2)) if f2 is not None else None
+                except Exception:
+                    f2 = None
+                if f2 is not None and f2.is_finite() and f2 >= 0:
+                    out["fee_recheck"] = float(f2)
+                    if f2 > fmax:
+                        g["fee_wait"] = {"since": recheck_since, "fee": float(f2)}
+                        last = ("fee_wait", f"phí mở kênh vừa lên ~{f2:.3f} FLOP > {_flop_str(fmax)} ngay trước khi mở "
+                                            "— chờ phí thấp lượt sau")
+                        break
             ds = {"day": day, "escrow": round(float(ds["escrow"]) + per_session, 9)}
             g["day"] = ds
             g["last_attempt"] = now
