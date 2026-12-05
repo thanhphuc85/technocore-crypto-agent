@@ -704,6 +704,24 @@ def fee_gate_cfg():
     return fmax, int(wait_h * 3600)
 
 
+def refund_reserve_ratio() -> Decimal:
+    """Phần chừa phí HOÀN (lấy lại escrow khi kênh hỏng) trong escrow, tính theo bội số phí mở (FLOP_DIRECT_REFUND_RESERVE):
+    trống/"on" = REFUND_FEE_RATIO x REFUND_SAFETY (2.1); "off"/0 = không chừa; số >= 0 = bội số đó (vd 1.4 = phí hoàn ước
+    tính, không biên). Tắt thì escrow lớn hơn (~2.1 x phí) nhưng kênh hỏng có thể không còn tiền trả phí hoàn: escrow khoá,
+    không có phiên PAID nên faucet không cấp lại — ví kẹt tới khi phí xuống đủ thấp."""
+    raw = (_env("FLOP_DIRECT_REFUND_RESERVE") or "").strip().lower()
+    default = REFUND_FEE_RATIO * REFUND_SAFETY
+    if raw in ("", "on", "true", "yes"):
+        return default
+    if raw in ("off", "false", "no"):
+        return Decimal(0)
+    try:
+        v = Decimal(raw)
+    except (ArithmeticError, ValueError):
+        return default
+    return v if v.is_finite() and 0 <= v <= 10 else default
+
+
 def chain_open_fee(call):
     """Phí ước tính (FLOP, Decimal) cho MỘT giao dịch mở kênh, theo hệ số phí hiện tại trên chain; lỗi -> None.
     `call(method, params)` -> result JSON-RPC. Chỉ đọc storage, không tốn phí."""
@@ -2350,7 +2368,10 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
             # RPC lỗi lượt này: dùng số đọc gần nhất thay vì coi như phí 0 (escrow 10 + phí thật -> thiếu tiền trả phí).
             fee_est = Decimal(str(fl["v"]))
     if fee_est is not None:
-        bal["fee"] = fee_est * FEE_SAFETY + fee_est * REFUND_FEE_RATIO * REFUND_SAFETY   # phí mở + phí hoàn nếu hỏng
+        rr_ratio = refund_reserve_ratio()
+        bal["fee"] = fee_est * FEE_SAFETY + fee_est * rr_ratio   # phí mở + phí hoàn nếu hỏng
+        if rr_ratio != REFUND_FEE_RATIO * REFUND_SAFETY:
+            out["refund_reserve"] = float(rr_ratio)
         out["fee_est"] = float(fee_est)
         fmax, wait_max = fee_gate_cfg()
         av0 = avail()
