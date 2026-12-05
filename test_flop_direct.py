@@ -3750,6 +3750,55 @@ def test_low_network_fee_opens_at_once(monkeypatch):
     assert _escrow(cli) == "10"
 
 
+def _fees(*vals):
+    """fee_fn trả lần lượt từng giá trị (lần cuối lặp lại); phần tử là Exception thì ném ra."""
+    seq = list(vals)
+    def fn():
+        v = seq.pop(0) if len(seq) > 1 else seq[0]
+        if isinstance(v, Exception):
+            raise v
+        return v
+    return fn
+
+
+def test_fee_is_read_again_right_before_opening_and_a_jump_skips_the_run(monkeypatch):
+    # 05/12: phí <= 0.6 lúc đọc thì ~60 giây sau trung vị đã 1.69 — chốt phí đọc trước khi chọn miner/nạp khoá.
+    _fixed_auto(monkeypatch)
+    monkeypatch.setenv("FLOP_DIRECT_FEE_MAX", "0.7")
+    cli, st = CLI(), {}
+    r = step(st, cli, fee_fn=_fees(0.5, 1.8), balance_fn=lambda a: 30)
+    assert r["outcome"] == "fee_wait" and "1.800" in r["reason"] and cli.sessions() == []
+    assert st[fd.KEY]["fee_wait"] == {"since": NOW, "fee": 1.8}
+    assert st[fd.KEY].get("day", {}).get("escrow", 0) == 0           # trần ngày không bị giữ chỗ
+    # Lượt sau: phí vẫn thấp lúc đọc lại -> mở; đồng hồ chờ giữ mốc cũ cho tới khi mở được.
+    r = step(st, cli, fee_fn=_fees(0.5, 0.6), balance_fn=lambda a: 30, now=NOW + 300)
+    assert r["outcome"] == "opened" and r["fee_recheck"] == 0.6 and len(cli.sessions()) == 1
+
+
+def test_fee_recheck_keeps_the_wait_clock_so_the_forced_open_still_happens(monkeypatch):
+    _fixed_auto(monkeypatch)
+    monkeypatch.setenv("FLOP_DIRECT_FEE_MAX", "0.7")
+    cli, st = CLI(), {}
+    assert step(st, cli, fee_fn=lambda: 2.5, balance_fn=lambda a: 30)["outcome"] == "fee_wait"
+    assert step(st, cli, fee_fn=_fees(0.5, 2.0), balance_fn=lambda a: 30, now=NOW + 3600)["outcome"] == "fee_wait"
+    assert st[fd.KEY]["fee_wait"]["since"] == NOW
+    # Hết giờ chờ: ép mở, KHÔNG đọc lại để bỏ lượt (phí cao vẫn mở).
+    r = step(st, cli, fee_fn=lambda: 2.5, balance_fn=lambda a: 30, now=NOW + fd.DEFAULT_FEE_WAIT_H * 3600)
+    assert r["outcome"] == "opened" and "fee_recheck" not in r and len(cli.sessions()) == 1
+
+
+def test_fee_recheck_reader_error_or_gate_off_still_opens(monkeypatch):
+    _fixed_auto(monkeypatch)
+    monkeypatch.setenv("FLOP_DIRECT_FEE_MAX", "0.7")
+    cli = CLI()
+    r = step({}, cli, fee_fn=_fees(0.5, RuntimeError("rpc")), balance_fn=lambda a: 30)
+    assert r["outcome"] == "opened" and "fee_recheck" not in r
+    monkeypatch.setenv("FLOP_DIRECT_FEE_MAX", "0")                   # 0 = không chờ phí thấp: không đọc lại
+    cli = CLI()
+    r = step({}, cli, fee_fn=_fees(0.5, 9.0), balance_fn=lambda a: 30)
+    assert r["outcome"] == "opened" and "fee_recheck" not in r
+
+
 def test_escrow_shrinks_to_what_is_left_after_the_fee(monkeypatch):
     # 04/12: ví 10.41 FLOP, phí ~2.5: escrow cố định 10 không mở được (thiếu tiền trả phí) -> mở với phần còn lại,
     # sau khi chừa cả phí MỞ lẫn phí HOÀN (kênh hỏng thì ví vẫn trả được giao dịch lấy lại escrow).
