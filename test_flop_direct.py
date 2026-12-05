@@ -1534,7 +1534,7 @@ def test_agent_filters_expired_offers_and_passes_the_indexer(monkeypatch):
     assert offer_q["minExpiry"] == "5001"
     run = cli.sessions()[0]
     assert Decimal(run["cmd"][run["cmd"].index("--max-flop") + 1]) >= Decimal("0.05")  # không theo offer hết hạn
-    assert run["env"]["FLOP_INDEXER_URL"] == "https://testnet.flopscan.io"
+    assert run["env"]["FLOP_INDEXER_URL"] == "https://mailbox.testnet.flop.network"  # FLOPScan 404 session-offers
 
 
 # --- audit vòng 3: settle cưỡng bức, đối soát khi tắt, đổi mạng -----------------------------------------------------
