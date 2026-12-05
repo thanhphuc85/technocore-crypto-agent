@@ -704,6 +704,24 @@ def fee_gate_cfg():
     return fmax, int(wait_h * 3600)
 
 
+# Canh phí trong lượt (FLOP_DIRECT_FEE_WATCH_SEC): 05/12 phí <= 1.3 xuất hiện 9 lần trong 4.4 giờ, mỗi lần chỉ 10-20 giây —
+# đọc phí MỘT lần mỗi lượt 5 phút gần như không bao giờ trúng (0.8%/lượt). Phí cao lúc đầu lượt: chuẩn bị sẵn (escrow theo
+# phí trần, nạp khoá, kéo image) rồi đọc phí mỗi FEE_WATCH_POLL_SEC tới hết giờ canh; chạm trần là gọi CLI ngay.
+DEFAULT_FEE_WATCH_SEC = 240
+FEE_WATCH_MAX_SEC = 600
+FEE_WATCH_POLL_SEC = 2
+
+
+def fee_watch_sec() -> int:
+    """Số giây tối đa canh phí trong một lượt (0 = tắt: chỉ đọc lại một lần như cũ)."""
+    raw = _env("FLOP_DIRECT_FEE_WATCH_SEC")
+    try:
+        v = int(float(raw)) if raw else DEFAULT_FEE_WATCH_SEC
+    except ValueError:
+        return DEFAULT_FEE_WATCH_SEC
+    return v if 0 <= v <= FEE_WATCH_MAX_SEC else DEFAULT_FEE_WATCH_SEC
+
+
 def refund_reserve_ratio() -> Decimal:
     """Phần chừa phí HOÀN (lấy lại escrow khi kênh hỏng) trong escrow, tính theo bội số phí mở (FLOP_DIRECT_REFUND_RESERVE):
     trống/"on" = REFUND_FEE_RATIO x REFUND_SAFETY (2.1); "off"/0 = không chừa; số >= 0 = bội số đó (vd 1.4 = phí hoàn ước
@@ -1614,7 +1632,7 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
              clock=time.time, offers_fn=None, price_fn=None, miner_cap_fn=None, balance_fn=None,
              indexer_url=None, own_channels_fn=None, checkpoint=None, spend_room=None, booked_fn=None,
              nonce_fn=None, rpc_ready_fn=None, own_txs_fn=None, miner_channels_fn=None,
-             chain_channels_fn=None, ready_fn=None, miner_info_fn=None, fee_fn=None) -> dict:
+             chain_channels_fn=None, ready_fn=None, miner_info_fn=None, fee_fn=None, sleep=time.sleep) -> dict:
     """Một nhịp mua trực tiếp: tối đa FLOP_DIRECT_MAX_PER_RUN phiên, xoay vòng các miner. Trả {"outcome", ...};
     KHÔNG ném lỗi. `book_fn(amount, channel_id, model, escrow=)` ghi sổ (None = chạy tập devnet, không ghi).
     `fetch_channel(channel_id)` -> dict explorer | None. `offers_fn(miner, model_hash)` -> các dòng
@@ -2352,6 +2370,8 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
     recheck_fw = None          # mở vì phí THẤP (không phải ép sau giờ chờ): đọc lại phí ngay trước khi gọi CLI
     jump_fw = None             # mở dù phí cao (ép sau giờ chờ / tắt chốt): đọc lại phí, nhảy quá biên chừa phí thì bỏ lượt
     forced = False             # ép mở lúc phí cao: chỉ dùng miner vừa trả PAID (phiên hỏng lúc này mất phí mở + phí hoàn)
+    watch_mode = False         # phí cao lúc đầu lượt, đang canh: chỉ mở khi đọc được phí <= trần ngay trước CLI
+    watch_s = 0
     stuck_forced = False
     if fee_fn is not None:
         try:
@@ -2404,6 +2424,14 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
             late = recent_ok and now - since >= FAUCET_LATE_SEC
             late_reason = (f"chu kỳ faucet bắt đầu {(now - since) // 3600}h trước, đã chi, chưa thấy faucet cấp lại "
                            "— kiểm tác vụ nhận faucet")
+            watch_s = fee_watch_sec() if fmax > 0 and fee_fn is not None else 0
+            if high and (now - since < wait_max or recent_ok) and watch_s > 0 and raw is not None and not late:
+                # Canh phí: escrow chừa phí theo TRẦN (chỉ mở khi phí <= trần), đi tiếp tới ngay trước CLI rồi đọc dồn.
+                watch_mode, high = True, False
+                bal["fee"] = fmax * FEE_SAFETY + fmax * rr_ratio
+                bal["avail"] = raw - bal["fee"]
+                av0 = bal["avail"]
+                out["fee_watch"] = {"basis": float(fmax)}
             if high and (now - since < wait_max or recent_ok):
                 left_h = (wait_max - (now - since)) / 3600
                 if late:
@@ -2418,7 +2446,7 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                 if late:
                     return done("faucet_late", reason=late_reason)
                 stuck = now - since >= FEE_STUCK_SEC and not recent_ok
-                return done("fee_stuck" if stuck else "fee_wait", reason=(f"phí mở kênh ~{fee_est:.3f} FLOP: chừa phí mở + phí hoàn thì "
+                return done("fee_stuck" if stuck else "fee_wait", reason=(f"phí mở kênh ~{(fmax if watch_mode else fee_est):.3f} FLOP: chừa phí mở + phí hoàn thì "
                                                 f"{_flop_str(max(Decimal(0), raw).quantize(Decimal('0.01')))} FLOP "
                                                 "không còn đủ một phiên — chờ phí xuống"))
             if high:
@@ -2746,18 +2774,52 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
             # khoá (kéo image). Đọc lại NGAY trước khi gọi CLI (CLI gửi giao dịch trong ~20 giây): phí đã vượt ngưỡng thì
             # bỏ lượt này, giữ nguyên đồng hồ chờ. Đọc lỗi thì dùng số đọc ở chốt (mới vài chục giây).
             if recheck_fw is not None and fee_fn is not None:
-                try:
-                    f2 = fee_fn()
-                    f2 = Decimal(str(f2)) if f2 is not None else None
-                except Exception:
-                    f2 = None
-                if f2 is not None and f2.is_finite() and f2 >= 0:
-                    out["fee_recheck"] = float(f2)
-                    if f2 > fmax:
-                        g["fee_wait"] = dict(recheck_fw, fee=float(f2))
-                        last = ("fee_wait", f"phí mở kênh vừa lên ~{f2:.3f} FLOP > {_flop_str(fmax)} ngay trước khi mở "
-                                            "— chờ phí thấp lượt sau")
-                        break
+                # Canh phí (FLOP_DIRECT_FEE_WATCH_SEC): đọc dồn tới khi phí <= trần hoặc hết giờ canh — chừa đủ thời gian
+                # của lượt cho cả phiên sau đó. Tắt / hết giờ ngay thì chỉ đọc một lần như cũ.
+                def _read_fee():
+                    try:
+                        v = fee_fn()
+                        v = Decimal(str(v)) if v is not None else None
+                    except Exception:
+                        return None
+                    return v if v is not None and v.is_finite() and v >= 0 else None
+
+                t_w = clock()
+                watch_end = t_w + watch_s
+                if deadline is not None:
+                    watch_end = min(watch_end, deadline - sess_timeout - 30)
+                if watch_mode:
+                    log(f"[direct] phí mở kênh ~{fee_est:.3f} FLOP > {_flop_str(fmax)} — canh phí tối đa "
+                        f"{max(0, int(watch_end - t_w))}s, chạm trần là mở")
+                f2 = _read_fee()
+                f_last, f_low, reads = f2, f2, int(f2 is not None)
+                while (f2 is None or f2 > fmax) and clock() + FEE_WATCH_POLL_SEC <= watch_end:
+                    sleep(FEE_WATCH_POLL_SEC)
+                    f2 = _read_fee()
+                    if f2 is not None:
+                        reads += 1
+                        f_last = f2
+                        f_low = f2 if f_low is None else min(f_low, f2)
+                if f_last is not None:
+                    out["fee_recheck"] = float(f_last)
+                if watch_s > 0:
+                    out["fee_watch"] = dict(out.get("fee_watch") or {}, sec=int(clock() - t_w), reads=reads,
+                                            low=None if f_low is None else float(f_low))
+                # Đọc lỗi suốt lượt: phí ở chốt đã thấp (mở vì phí thấp) thì mở như cũ; đang canh vì phí cao thì không.
+                ok = (f2 is not None and f2 <= fmax) or (f2 is None and reads == 0 and not watch_mode)
+                if not ok:
+                    g["fee_wait"] = dict(recheck_fw, fee=float(f_last if f_last is not None else fee_est))
+                    if watch_mode or reads > 1:
+                        why = (f"canh phí {int(clock() - t_w)}s ({reads} lần đọc), thấp nhất "
+                               + (f"~{f_low:.3f}" if f_low is not None else "không đọc được")
+                               + f" FLOP > {_flop_str(fmax)} — chờ lượt sau")
+                    else:
+                        why = (f"phí mở kênh vừa lên ~{f_last:.3f} FLOP > {_flop_str(fmax)} ngay trước khi mở "
+                               "— chờ phí thấp lượt sau")
+                    last = ("fee_wait", why)
+                    break
+                if watch_mode or reads > 1:
+                    log(f"[direct] phí xuống ~{f2:.3f} FLOP sau {int(clock() - t_w)}s canh — mở ngay")
             if jump_fw is not None and fee_fn is not None and fee_est is not None:
                 # Mở dù phí cao: CLI trả phí THẬT lúc gửi, escrow chỉ chừa phí ước tính x FEE_SAFETY. 05/12 bản fork ước
                 # ~2.7 FLOP nhưng hệ số đã nhảy gần gấp đôi lúc gửi -> mất ~5 FLOP. Nhảy quá biên đó thì bỏ lượt (lượt
