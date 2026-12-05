@@ -144,7 +144,7 @@ DIRECT_KEY = "real_spend_watch_direct"
 # là không chi được: phải báo. "opened" mãi mà không PAID thì kênh chờ dồn tới FLOP_DIRECT_MAX_PENDING -> "pending".
 _DIRECT_NEUTRAL = r"direct/(opened|paced|daily_cap|fee_wait|faucet_wait)$"
 _DIRECT_HINT = ("→ Xem dòng [direct] trong log run. low_balance = cần nhận faucet; fee_stuck = phí mạng quá cao "
-                "để mở kênh suốt ~20h (faucet có thể không cấp lại); no_offer = miner chưa/không còn "
+                "để mở kênh suốt ~20h (faucet có thể không cấp lại); faucet_late = đã chi nhưng >30h chưa thấy faucet cấp lại (kiểm tác vụ nhận faucet); no_offer = miner chưa/không còn "
                 "công bố offer; pending = kênh chờ explorer ghi PAID quá nhiều.")
 
 
