@@ -3768,7 +3768,7 @@ def test_fee_is_read_again_right_before_opening_and_a_jump_skips_the_run(monkeyp
     cli, st = CLI(), {}
     r = step(st, cli, fee_fn=_fees(0.5, 1.8), balance_fn=lambda a: 30)
     assert r["outcome"] == "fee_wait" and "1.800" in r["reason"] and cli.sessions() == []
-    assert st[fd.KEY]["fee_wait"] == {"since": NOW, "fee": 1.8}
+    assert st[fd.KEY]["fee_wait"]["since"] == NOW and st[fd.KEY]["fee_wait"]["fee"] == 1.8
     assert st[fd.KEY].get("day", {}).get("escrow", 0) == 0           # trần ngày không bị giữ chỗ
     # Lượt sau: phí vẫn thấp lúc đọc lại -> mở; đồng hồ chờ giữ mốc cũ cho tới khi mở được.
     r = step(st, cli, fee_fn=_fees(0.5, 0.6), balance_fn=lambda a: 30, now=NOW + 300)
@@ -3797,6 +3797,35 @@ def test_fee_recheck_reader_error_or_gate_off_still_opens(monkeypatch):
     cli = CLI()
     r = step({}, cli, fee_fn=_fees(0.5, 9.0), balance_fn=lambda a: 30)
     assert r["outcome"] == "opened" and "fee_recheck" not in r
+
+
+def test_next_days_faucet_starts_a_fresh_fee_wait_instead_of_forcing_at_once(monkeypatch):
+    # Phiên PAID để lại ~1.2 FLOP trong ví (phần chừa phí). Trước đây mốc chờ đặt lúc đó (phí cao, "đã chi trong chu
+    # kỳ") nằm lại tới hôm sau: 20-24h sau phiên báo fee_stuck (watchdog cảnh báo sai), faucet về là ép mở NGAY lúc
+    # phí cao — chốt phí vô tác dụng từ ngày thứ hai.
+    _fixed_auto(monkeypatch)
+    monkeypatch.setenv("FLOP_DIRECT_FEE_MAX", "0.7")
+    monkeypatch.setenv("FLOP_DIRECT_FEE_RESERVE", "0.15")
+    st, cli = {}, CLI()
+    assert step(st, cli, fee_fn=lambda: 0.5, balance_fn=lambda a: 10.41)["outcome"] == "opened"
+    left = 10.41 - float(_escrow(cli)) - 0.6
+    seen = set()
+    for k in range(1, 48):                                                  # mỗi 30 phút tới trước lúc faucet về
+        st[fd.KEY].pop("wait_until", None)
+        r = step(st, CLI(), fee_fn=lambda: 2.5, balance_fn=lambda a: left, now=NOW + k * 1800)
+        seen.add(r["outcome"])
+        if k * 1800 < fd.FORCE_AFTER_OK_SEC:
+            assert st[fd.KEY]["fee_wait"]["since"] is None                  # chu kỳ đã chi: đồng hồ không chạy
+    assert seen == {"fee_wait"}
+    t_faucet = NOW + 24 * 3600
+    cli = CLI()
+    r = step(st, cli, fee_fn=lambda: 2.5, balance_fn=lambda a: left + 10, now=t_faucet)
+    assert r["outcome"] == "fee_wait" and cli.sessions() == [] and st[fd.KEY]["fee_wait"]["since"] == t_faucet
+    later = t_faucet + fd.DEFAULT_FEE_WAIT_H * 3600 - 300
+    assert step(st, CLI(), fee_fn=lambda: 2.5, balance_fn=lambda a: left + 10, now=later)["outcome"] == "fee_wait"
+    cli = CLI()
+    r = step(st, cli, fee_fn=lambda: 2.5, balance_fn=lambda a: left + 10, now=t_faucet + fd.DEFAULT_FEE_WAIT_H * 3600)
+    assert r["outcome"] == "opened" and len(cli.sessions()) == 1           # vẫn ép mở sau đủ giờ chờ của chu kỳ mới
 
 
 def test_escrow_shrinks_to_what_is_left_after_the_fee(monkeypatch):
