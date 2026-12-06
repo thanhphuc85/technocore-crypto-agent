@@ -4296,3 +4296,69 @@ def test_tiny_wallet_still_waits_even_with_watch(monkeypatch):
 def test_workflow_passes_the_fee_watch_variable():
     wf = open(os.path.join(os.path.dirname(__file__), ".github", "workflows", "agent_cron.yml"), encoding="utf-8").read()
     assert "FLOP_DIRECT_FEE_WATCH_SEC: ${{ vars.FLOP_DIRECT_FEE_WATCH_SEC }}" in wf
+
+
+# --- sàn escrow theo miner (suy từ kênh PAID) + phí hoàn tính theo hệ số phí ------------------------------------------
+
+def _paid_rows(m, *escrows, t=NOW):
+    return [dict(_row("0x" + f"{i + 1:02x}" * 32, miner=m, opened=t - 600 * (i + 1)), escrow=str(int(Decimal(e) * 10 ** 18)))
+            for i, e in enumerate(escrows)]
+
+
+def test_paid_escrow_floor_needs_enough_paid_channels():
+    rows = _paid_rows(MINER, "4.5", "5", "8.2")
+    assert fd.paid_escrow_floor(rows) == Decimal("4.5")
+    assert fd.paid_escrow_floor(rows[:2]) is None                            # ít kênh PAID: chưa đủ để suy sàn
+    rows.append(dict(rows[0], escrow=str(10 ** 18), paymentStatus="REFUNDED"))
+    assert fd.paid_escrow_floor(rows) == Decimal("4.5")                      # kênh hỏng không hạ sàn
+    assert fd.paid_escrow_floor(None) is None and fd.paid_escrow_floor(["x", {}]) is None
+
+
+def _two_miners(monkeypatch, max_flop="3"):
+    _fixed_auto(monkeypatch, max_flop)
+    monkeypatch.setenv("FLOP_DIRECT_FEE_MAX", "1.3")
+    monkeypatch.delenv("FLOP_DIRECT_MINER", raising=False)
+    monkeypatch.delenv("FLOP_DIRECT_ENDPOINT", raising=False)
+    monkeypatch.setenv("FLOP_DIRECT_MINERS", f"{MINER} https://a.example;{M2} https://b.example")
+
+
+def test_miner_below_its_paid_escrow_floor_is_skipped_for_one_that_accepts(monkeypatch):
+    _two_miners(monkeypatch)
+    rows = {MINER: _paid_rows(MINER, "4.5", "4.5", "6"), M2: _paid_rows(M2, "2.2", "3", "5")}
+    cli, logs = CLI(), []
+    r = step({}, cli, fee_fn=lambda: 0.5, balance_fn=lambda a: 30, miner_channels_fn=lambda m: rows.get(m, []),
+             log=logs.append)
+    assert r["outcome"] == "opened" and len(cli.sessions()) == 1
+    assert M2 in cli.sessions()[0]["cmd"] and MINER not in cli.sessions()[0]["cmd"]
+    assert any("bỏ qua miner này" in m for m in logs)
+
+
+def test_all_miners_above_the_escrow_waits_without_opening(monkeypatch):
+    _two_miners(monkeypatch)
+    rows = {m: _paid_rows(m, "4.5", "5", "6") for m in (MINER, M2)}
+    cli, st = CLI(), {}
+    r = step(st, cli, fee_fn=lambda: 0.5, balance_fn=lambda a: 30, miner_channels_fn=lambda m: rows.get(m, []))
+    assert r["outcome"] == "fee_wait" and "tối thiểu" in r["reason"] and cli.sessions() == []
+    g = st[fd.KEY]
+    assert not any((g["miners"].get(fd._mkey(m)) or {}).get("wait_until") for m in (MINER, M2))   # không phạt miner
+
+
+def test_no_floor_data_still_opens(monkeypatch):
+    _two_miners(monkeypatch, max_flop="1")
+    cli = CLI()
+    r = step({}, cli, fee_fn=lambda: 0.5, balance_fn=lambda a: 30, miner_channels_fn=lambda m: _paid_rows(m, "4.5", "5"))
+    assert r["outcome"] == "opened" and len(cli.sessions()) == 1           # 2 kênh PAID: chưa đủ suy sàn -> mở như cũ
+
+
+def test_escrow_recovery_refund_fee_follows_the_fee_multiplier_not_the_open_fee(monkeypatch):
+    monkeypatch.setenv("FLOP_DIRECT_FEE_PER_MULT", "0.00792")
+    st = _settle_unknown({})
+    st[fd.KEY]["pending"][0]["max_flop"] = "3.3"
+    t1 = NOW + fd.RECOVER_AFTER_SEC + 60
+    logs = []
+    cli = RecoverCLI(recover={CH2: {"state": "open", "action": "timeout", "ok": True, "tx": "0xt1", "refunded": "1"}})
+    r = step(st, cli, explorer={CH2: _locked()}, now=t1, fee_fn=lambda: 1.2, log=logs.append)
+    # phí mở 1.2 / 0.00792 = hệ số ~151.5 -> phí hoàn ~2.27; cần escrow >= 3.41 (x1.5). Cách cũ (1.2 x 1.4 = 1.68 -> 2.52)
+    # sẽ lấy lại kênh 3.3 và mất ~2.27 phí cho 3.3.
+    assert cli.recover_calls == [] and r["recover_held"] == 1
+    assert any("~2.273" in m for m in logs)

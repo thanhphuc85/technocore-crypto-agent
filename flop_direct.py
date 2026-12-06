@@ -667,6 +667,13 @@ FEE_SAFETY = Decimal("1.25")         # escrow chừa phí ước tính x hệ s�
 # khi ví đã có phiên chi thành công. Escrow luôn chừa đủ phí hoàn (x REFUND_SAFETY vì phải trả sau 10-20 phút, hệ số
 # có thể đã lên). Phần chừa không mất: phiên PAID thì nó ở lại ví, thành escrow của phiên hôm sau.
 REFUND_FEE_RATIO = Decimal("1.4")
+# Phí HOÀN (expireForceOpen / timeout) theo hệ số phí, ĐỘC LẬP với phí mở: 06/12 FLOP_DIRECT_FEE_PER_MULT đổi 0.011 ->
+# 0.00792 (CLI mở bằng forceOpen) thì "phí mở x 1.4" ước phí hoàn thấp hơn thật ~26%.
+REFUND_PER_MULT = Decimal("0.015")
+# Escrow nhỏ nhất miner chấp nhận, suy từ kênh PAID của nó trên explorer (mọi agent): cần ít nhất chừng này kênh PAID.
+# 06/12: flopturnriver không có kênh nào < 4.5 FLOP, tensormesh < 2.2-4.5; escrow dưới mức đó miner không xác nhận
+# (bản fork 05/12: escrow 1.58 -> "miner acknowledgement timed out", mất phí mở).
+FLOOR_MIN_PAID = 3
 REFUND_SAFETY = Decimal("1.5")
 # Lấy lại escrow kênh hỏng chỉ khi escrow >= phí hoàn ước tính x hệ số này; không thì để kênh đó, chờ phí xuống (kênh
 # không mất — chỉ quá hạn). 05/12: kênh 1.58 FLOP, hệ số phí ~215 -> hoàn tốn ~3.2 FLOP, lỗ gấp đôi tiền lấy về.
@@ -1306,6 +1313,19 @@ def cached_health(saved, now: int) -> tuple:
     if label == "ok" and (last_paid is None or now - last_paid > HEALTH_STALE_SEC):
         label = "stale"
     return label, n, last_paid, latest_ok if latest_ok in (True, False) else None
+
+
+def paid_escrow_floor(rows):
+    """Escrow nhỏ nhất (FLOP, Decimal) trong các kênh PAID của MỘT miner (mọi agent) trên explorer, hoặc None khi chưa
+    đủ FLOOR_MIN_PAID kênh PAID — không đủ bằng chứng thì không chặn."""
+    vals = []
+    for r in rows or []:
+        if not isinstance(r, dict) or str(r.get("paymentStatus") or "").upper() != "PAID":
+            continue
+        v = _flop(r.get("escrow"))
+        if v is not None and v > 0:
+            vals.append(v)
+    return min(vals) if len(vals) >= FLOOR_MIN_PAID else None
 
 
 def own_history_rank(st: dict, now: int) -> int:
@@ -2063,7 +2083,7 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
         except Exception:
             fr = None
         if fr is not None and fr.is_finite() and fr > 0:
-            rfee = fr * REFUND_FEE_RATIO
+            rfee = fr / fee_per_mult() * REFUND_PER_MULT       # hệ số phí x phí hoàn mỗi đơn vị
             esc_of = {}
             for p in g["pending"]:
                 try:
@@ -2256,6 +2276,9 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                     mstate(m)["health"] = list(_health[k]) + [int(now)]
                     cap = cfg.get("max_flop") or cfg.get("escrow_cap")
                     mstate(m)["rate"] = list(miner_paid_rate(rows, now, cap)) + [int(now)]
+                    fl = paid_escrow_floor(rows)
+                    if fl is not None:
+                        mstate(m)["floor"] = [float(fl), int(now)]
                 else:
                     _health[k] = cached_health(mstate(m).get("health"), now)
                     why = f"lỗi ({err})" if err else "bỏ qua (explorer đang lỗi)"
@@ -2279,6 +2302,16 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
         if forced and not proven(m):
             return "forced_unproven"
         return ""
+
+    def escrow_floor(m):
+        """Escrow nhỏ nhất miner này từng nhận PAID (đọc lượt này, hoặc đã lưu trong HEALTH_CACHE_SEC), hoặc None."""
+        health(m)
+        f = mstate(m).get("floor")
+        try:
+            v, at = Decimal(str(f[0])), int(f[1])
+        except (TypeError, ValueError, IndexError, ArithmeticError):
+            return None
+        return v if v.is_finite() and v > 0 and 0 <= now - at <= HEALTH_CACHE_SEC else None
 
     def proven(m):
         """Miner đáng tin để ÉP mở lúc phí cao: kênh gần nhất của nó trên explorer là PAID và ví chưa hỏng liên tiếp với
@@ -2562,6 +2595,7 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
             # Escrow: cố định (FLOP_DIRECT_MAX_FLOP) hoặc theo offer miner công bố. Chế độ offer mà miner không có
             # offer -> không gọi CLI (khỏi kéo image + mở kết nối chain chỉ để nhận "no live signed offer").
             max_flop, tokens, plan = cfg["max_flop"], cfg["max_tokens"], None
+            offer_ok = False                               # escrow đã khớp minEscrow của offer miner KÝ: miner tự xác nhận
             rpc_s = rpc_timeout_ms() // 1000               # CLI chờ kết nối RPC chừng này TRƯỚC khi làm gì on-chain
             sess_timeout = cfg["timeout"] + rpc_s
             prompt_i = plist[int(g.get("prompt_idx") or 0) % len(plist)]
@@ -2588,6 +2622,7 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                 if info["max_duration"]:
                     sess_timeout = max(sess_timeout, int(info["max_duration"]) + MAXDUR_MARGIN_SEC + rpc_s)
                 esc = _flop_str(info["min_escrow"])
+                offer_ok = True
                 if max_flop is None:
                     # Định cỡ theo việc thật: GFLOP/token (đã học, hoặc suy từ cỡ model), công suất miner, giá.
                     mh = info["model_hash"]
@@ -2719,6 +2754,16 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
                 if av is not None and Decimal(max_flop) > av:
                     last = ("low_balance", low_reason(max_flop))
                     break
+            # Không có offer ký (CLI ép mở): escrow dưới mức miner này từng nhận PAID thì miner có thể không xác nhận (mất
+            # phí mở) — bỏ qua miner này lượt này (không phạt), thử miner khác nhận escrow nhỏ hơn. Có offer thì minEscrow
+            # của offer đã là mức miner tự công bố.
+            fl = None if offer_ok else escrow_floor(m)
+            if fl is not None and Decimal(str(max_flop)) < fl:
+                log(f"[direct] escrow {max_flop} FLOP < mức nhỏ nhất miner {m['miner'][:8]}… từng nhận PAID "
+                    f"({_flop_str(fl.quantize(Decimal('0.01')))}) — bỏ qua miner này")
+                last = ("below_floor", f"escrow {max_flop} FLOP nhỏ hơn mức tối thiểu miner nhận "
+                                       f"(nhỏ nhất {_flop_str(fl.quantize(Decimal('0.01')))} FLOP)")
+                continue
             # Lượt phải còn đủ thời gian cho CẢ thời hạn kênh (+ nạp keystore nếu chưa): bị ngắt trước khi SDK tự thu
             # hồi kênh hỏng là FLOP có thể khoá mà không ai gọi timeout.
             if deadline is not None and clock() + sess_timeout + (IMPORT_RESERVE_SEC if work is None else 0) + 30 > deadline:
@@ -3026,6 +3071,10 @@ def run_step(state: dict, *, agent_key, now: int, network: str, fetch_channel, p
     if out["opened"]:
         return done("opened", channel=out["sessions"][-1]["channel"],
                     reason=(None if last[0] == "opened" else f"dừng: {last[1]}"))
+    if last[0] == "below_floor":
+        # Mọi miner còn lại đều đòi escrow lớn hơn số ví cho phép sau khi chừa phí: phí hạ (chừa ít hơn) hoặc faucet về thì
+        # escrow lớn lên — là chờ, không phải lỗi (watchdog không báo nhầm).
+        return done("fee_wait" if fee_est is not None else "low_balance", reason=last[1] or None)
     if last[0] == "low_balance":
         # Ví cạn SAU khi đã chi thành công trong ~một chu kỳ faucet: đang chờ faucet cấp lại — đúng thiết kế, không
         # phải "không chi được" (watchdog không báo). Lâu hơn thế mà vẫn cạn thì faucet không về: giữ low_balance.
