@@ -37,8 +37,33 @@ jobs:
     # Mặc định GitHub là 6 GIỜ: một run treo sẽ giữ hàng đợi `concurrency` và mọi run sau
     # phải chờ (~72 run lỡ). 20 phút là đủ rộng cho run thật, đủ ngắn để không mất nửa ngày.
     timeout-minutes: 20
+    env:
+      # Có deploy key của lõi private không (fork không có secret này -> false). Secret không dùng trực tiếp trong `if:`.
+      HAS_CORE: ${{ secrets.CORE_DEPLOY_KEY != '' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5 (pinned to full SHA — chống tag bị repoint)
+
+      # Lõi chiến lược PRIVATE (thanhphuc85/technocore-core): bản mới nhất được chép đè lên bản công khai (đóng băng từ
+      # #368) ngay trước khi chạy. Deploy key CHỈ ĐỌC, chỉ repo đó. Fork không có secret -> chạy bản công khai. Có secret
+      # mà tải hỏng -> run FAIL (cảnh báo Telegram), không âm thầm chạy bản cũ. Job không push gì nên bản private không
+      # bao giờ bị commit ngược vào repo công khai.
+      - name: Load private core
+        if: env.HAS_CORE == 'true'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5 (pinned)
+        with:
+          repository: thanhphuc85/technocore-core
+          ssh-key: ${{ secrets.CORE_DEPLOY_KEY }}
+          path: .core
+          persist-credentials: false
+
+      - name: Overlay private core
+        if: env.HAS_CORE == 'true'
+        run: |
+          n=$(find .core -maxdepth 1 -name '*.py' ! -name 'test_*' | wc -l)
+          if [ "$n" -eq 0 ]; then echo "::error title=Loi private::khong co file .py nao trong technocore-core"; exit 1; fi
+          find .core -maxdepth 1 -name '*.py' ! -name 'test_*' -exec cp {} . \;
+          echo "core=private@$(git -C .core rev-parse --short HEAD) files=$n"
+          rm -rf .core
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6 (pinned)

@@ -813,6 +813,14 @@ State persists across runs via `actions/cache` (`state.json`) **and** the KV sto
 `last_recap`) are mirrored to KV (`hydrate_durable_from_kv` / `persist_durable_to_kv`) and
 re-hydrated at startup, so even if the Actions cache is evicted the agent won't re-post.
 
+### Private strategy core (main repo only)
+
+The spend strategy (`flop_direct.py`) of the main repo is maintained in a **private** repository. The public copy here
+is frozen at #368 and keeps working as-is. When the Secret `CORE_DEPLOY_KEY` (a read-only deploy key of that private
+repo) is present, the workflow checks it out and copies its top-level `*.py` over the public copies before the run;
+forks don't have that secret and simply run the public version. A wrong/expired key fails the run loudly instead of
+silently falling back.
+
 ### Optional: adding a second runner (hot standby)
 
 The workflow runs as `RUNNER_ROLE=primary` (the single runner). If you ever add a second runner
