@@ -95,10 +95,11 @@ def test_sends_latest_due_slot_and_waits_a_day():
     assert sent[0]["address"] == ADDR and st["next_ts"] == int(now) + fac.DAY + 120 and "pending" not in st
 
 
-def test_busy_faucet_retries_every_20s_bounded_then_keeps_the_same_nonce():
+def test_unknown_5xx_retries_every_20s_bounded_then_keeps_the_same_nonce():
+    # 5xx không rõ kết quả (không phải faucet_busy): giữ nonce, thử lại có giới hạn ("keep the nonce and repeat").
     sent, naps, st = [], [], {}
     now = DAY0 + 20 * 3600
-    out = sp.run(_doc(), st, now, get=_get, post=_post([(503, {"reason": "faucet_busy"})] * sp.TRIES, sent),
+    out = sp.run(_doc(), st, now, get=_get, post=_post([(503, {"reason": "retry_later"})] * sp.TRIES, sent),
                  txs_fn=lambda a: [], sleep=naps.append, log=lambda m: None)
     assert out == "busy-retry-later" and len(sent) == sp.TRIES and naps == [sp.PAUSE_SEC] * (sp.TRIES - 1)
     assert len({b["nonce"] for b in sent}) == 1 and st["pending"] == sent[0]["nonce"]
@@ -107,6 +108,47 @@ def test_busy_faucet_retries_every_20s_bounded_then_keeps_the_same_nonce():
     sp.run(_doc(), st, now + 3700, get=_get, post=_post([(200, {"success": True, "txHash": "0x1"})], sent2),
            txs_fn=lambda a: [])
     assert sent2[0]["nonce"] == sent[0]["nonce"]
+
+
+def test_faucet_busy_is_final_and_next_try_uses_a_higher_nonce():
+    # llms.txt 08/12: "A faucet_busy refusal means nothing was paid [...] Wait retryAfterSeconds, then sign a higher nonce."
+    sent, naps, st = [], [], {}
+    now = DAY0 + 20 * 3600                                      # 20:00Z: khung 19:05 vừa tới, khung kế 20:05
+    out = sp.run(_doc(), st, now, get=_get, sleep=naps.append, txs_fn=lambda a: [], log=lambda m: None,
+                 post=_post([(503, {"reason": "faucet_busy", "retryAfterSeconds": 30})], sent))
+    assert out == "busy-new-nonce" and len(sent) == 1 and naps == []
+    assert sent[0]["nonce"] in st["used"] and "pending" not in st and st["last_refusal"] == "503:faucet_busy"
+    assert st["next_ts"] == DAY0 + 20 * 3600 + 5 * 60          # chờ tới khung kế tiếp (nonce cao hơn)
+    sent2 = []
+    out2 = sp.run(_doc(), st, st["next_ts"], get=_get, txs_fn=lambda a: [],
+                  post=_post([(200, {"success": True, "txHash": "0x1"})], sent2))
+    assert out2.startswith("claimed") and int(sent2[0]["nonce"]) > int(sent[0]["nonce"])
+
+
+def test_faucet_busy_long_retry_after_is_honoured():
+    sent, st = [], {}
+    now = DAY0 + 20 * 3600
+    sp.run(_doc(), st, now, get=_get, sleep=lambda s: None, txs_fn=lambda a: [], log=lambda m: None,
+           post=_post([(503, {"reason": "faucet_busy", "retryAfterSeconds": 7200})], sent))
+    assert st["next_ts"] == now + 7200
+
+
+def test_never_sends_a_nonce_lower_than_one_already_used():
+    # Khung cũ hơn (vẫn trong 6 giờ) chưa dùng nhưng nonce thấp hơn nonce vừa bị faucet_busy -> không gửi.
+    st = {"used": [str((DAY0 + 19 * 3600 + 5 * 60) * 1000)]}
+    assert sp.pick(_doc(), st, DAY0 + 20 * 3600) is None
+    assert sp.pick(_doc(), st, DAY0 + 20 * 3600 + 5 * 60)["nonce"] == str((DAY0 + 20 * 3600 + 5 * 60) * 1000)
+
+
+def test_transfer_failed_and_spend_missing_retry_sooner_than_six_hours():
+    for reason, wait in (("transfer_failed", 3600), ("agent_spend_missing", 7200)):
+        sent, st = [], {}
+        now = DAY0 + 20 * 3600
+        out = sp.run(_doc(), st, now, get=_get, txs_fn=lambda a: [], post=_post([(400, {"reason": reason})], sent))
+        assert out == f"refused:400:{reason}" and st["next_ts"] == now + wait and sent[0]["nonce"] in st["used"]
+    st = {}                                                     # lý do khác không báo giờ: vẫn 6 giờ
+    sp.run(_doc(), st, DAY0 + 20 * 3600, get=_get, txs_fn=lambda a: [], post=_post([(400, {"reason": "bad"})], []))
+    assert st["next_ts"] == DAY0 + 20 * 3600 + fac.REFUSE_MIN
 
 
 def test_refusal_is_final_and_honours_retry_after():
@@ -218,7 +260,7 @@ def test_edge_block_wait_counts_from_the_block_not_the_run_start(monkeypatch):
     def post(url, data):
         sent.append(data)
         if len(sent) <= 3:
-            return 503, {"reason": "faucet_busy"}, {}
+            return 503, {"error": "Service unavailable"}, {}
         return 429, None, {"Retry-After": "3600"}
     out = sp.run(_doc(), st, now, get=_get, sleep=lambda s: None, txs_fn=lambda a: [], post=post)
     assert out == "edge-rate-limited:429" and len(sent) == 4
