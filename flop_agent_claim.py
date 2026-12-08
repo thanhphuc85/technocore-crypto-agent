@@ -8,7 +8,7 @@ Theo hướng dẫn CHÍNH THỨC (flop.network/llms.txt, mục "Get Testnet FLO
      (nonce thập phân, tối đa 19 chữ số).
   4. POST <faucet><claimPath> JSON {"address", "nonce", "signature": "0x<hex>"}.
 Gửi lại CÙNG nonce trả cùng giao dịch, không bao giờ trả hai lần -> nonce chỉ đổi khi yêu cầu trước
-đã có kết quả cuối (cấp / từ chối). 10 FLOP mỗi ví mỗi 24 giờ; lần sau cần đã chi on-chain lần trước.
+đã có kết quả cuối (cấp / từ chối / `faucet_busy`). 10 FLOP mỗi ví mỗi 24 giờ; lần sau cần đã chi on-chain lần trước.
 
 Ví = khoá ed25519 (DID). Ký thô trước; faucet báo sai chữ ký thì thử MỘT lần bản bọc `<Bytes>..</Bytes>`
 (kiểu signRaw của polkadot-js, network#1255) với nonce mới; cả hai sai -> dừng 7 ngày và báo, không gõ lặp.
@@ -33,6 +33,15 @@ DAY = 86400
 WAIT_MAX = 2 * DAY                 # hẹn xa hơn 2 ngày = rác, kẹp lại
 SIG_FAIL_PAUSE = 7 * DAY
 REFUSE_MIN = 6 * 3600              # bị từ chối không kèm giờ chờ -> thử lại sau ≥ 6 giờ
+# Hướng dẫn chính thức (llms.txt, 08/12): "A `faucet_busy` refusal means nothing was paid. A full queue can [...]
+# withdraw an unsigned grant and record its nonce as failed. Wait `retryAfterSeconds`, then sign a higher nonce."
+# -> faucet_busy là kết quả CUỐI: bỏ nonce, lượt sau ký nonce mới (cao hơn). Fork huongswt 07/12: 129 lượt liền gửi
+# lại cùng nonce khi bận. Faucet không báo giờ chờ -> BUSY_RETRY.
+BUSY_RETRY = 300
+# Từ chối không kèm giờ chờ, theo lý do (mặc định REFUSE_MIN): `transfer_failed` "is final and unpaid: sign a higher
+# nonce" -> 15 phút; `agent_spend_missing` (lần nhận trước chưa chi cho miner) -> 2 giờ: agent thường chi ngay sau khi
+# mở được kênh, 6 giờ làm trễ cả lượt nhận; vẫn tối đa ~12 lần/ngày nếu agent kẹt.
+REFUSE_WAIT_BY_REASON = {"transfer_failed": 900, "agent_spend_missing": 2 * 3600}
 NETWORK_RETRY = 900                # lỗi mạng / 5xx -> 15 phút, GIỮ nonce (gửi lại an toàn)
 CLOSED_RETRY = 1800                # faucet đóng / hết tiền -> 30 phút
 MAX_AMOUNT = 1000.0                # làn agent cấp 10; số lớn hơn mức này là đơn vị sai -> không tin
@@ -255,7 +264,12 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
                                "Agent tạm dừng xin 7 ngày; cần FLOP xác nhận faucet có nhận ví ed25519 không."))
         if reason == "grant_pending":
             rec["queued"] = nonce                                # faucet đã nhận nonce này, đang xếp hàng cấp
+        if reason == "faucet_busy" and rec.get("queued") != nonce:
+            # Kết quả cuối, không trả gì (nonce có thể đã bị ghi hỏng): nonce mới cho lượt sau.
+            rec["nonce"] = None
+            return done(f"busy-new-nonce:{st}", retry=max(60, wait) if wait is not None else BUSY_RETRY)
         if st >= 500 or st == 0 or reason in ("indexer_unavailable", "retry_later", "grant_pending", "faucet_busy"):
+            # (faucet_busy tới đây chỉ khi nonce này đã grant_pending: faucet đã giữ chỗ -> giữ nonce.)
             # Chưa có kết quả cuối -> GIỮ nonce (faucet hứa gửi lại cùng nonce không trả hai lần).
             return done(f"retry:{st}:{reason}",
                         retry=max(60, wait) if wait is not None else (300 if reason else NETWORK_RETRY))
@@ -274,6 +288,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         rec["refused_reason"] = reason
         msg = str(body.get("error") or "")[:160]
         return done(f"refused:{st}:{reason}",
-                    retry=max(60, wait) if wait is not None else (3600 if st == 429 else REFUSE_MIN),
+                    retry=max(60, wait) if wait is not None
+                    else (REFUSE_WAIT_BY_REASON.get(reason) or (3600 if st == 429 else REFUSE_MIN)),
                     alert=(f"ℹ️ Faucet testnet từ chối ({st} {reason}): {msg}" if first and st != 429 else None))
     return done("sig-unsupported", retry=SIG_FAIL_PAUSE)
