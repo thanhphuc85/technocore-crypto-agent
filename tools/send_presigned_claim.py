@@ -6,10 +6,10 @@ Không cần seed. Mỗi lần chạy (Task Scheduler mỗi 30 phút):
    24 giờ sau khoản đó, thoát.
 3. Faucet phải báo đúng testnet + genesis và đang mở (/chain, /limits); không thì hẹn 30 phút.
 4. Gửi chữ ký: nonce đang dở (lần trước lỗi tạm thời) dùng LẠI — faucet hứa cùng nonce không trả hai lần; không có thì
-   lấy khung đã tới giờ gần nhất chưa dùng, nonce CAO HƠN mọi nonce đã dùng. 5xx / chưa rõ kết quả -> thử lại mỗi 20
-   giây, tối đa 15 lần (~5 phút), giữ nonce. `faucet_busy` -> nonce đó xong (không trả gì), chờ `retryAfterSeconds`
-   rồi dùng khung kế tiếp (nonce cao hơn). Kết quả cuối: cấp -> hẹn 24 giờ; từ chối -> bỏ nonce đó, hẹn đúng giờ faucet
-   báo (không báo: 1 giờ với `transfer_failed`, 2 giờ với `agent_spend_missing`, 429 -> 1 giờ, còn lại 6 giờ).
+   lấy khung đã tới giờ gần nhất chưa dùng, nonce CAO HƠN mọi nonce đã dùng. Faucet bận / 5xx -> thử lại mỗi 20 giây,
+   tối đa 15 lần (~5 phút), giữ nonce; vẫn bận -> nghỉ ~20 phút rồi đợt sau. Kết quả cuối: cấp -> hẹn 24 giờ; từ chối
+   -> bỏ nonce đó, hẹn đúng giờ faucet báo (không báo: 1 giờ với `transfer_failed`, 2 giờ với `agent_spend_missing`,
+   429 -> 1 giờ, nonce từng bị bận -> ~20 phút rồi dùng khung kế tiếp, còn lại 6 giờ).
    Không bao giờ gõ lặp khi bị từ chối (hướng dẫn chính thức: "Never retry a refusal in a loop").
 
 Cách chạy:  python tools/send_presigned_claim.py   (mặc định đọc %USERPROFILE%\\.flop-faucet\\faucet_presigned.json)
@@ -54,11 +54,10 @@ EDGE_LIMIT_WAIT = 900
 # Giờ hẹn sau khi bị Cloudflare chặn tính từ LÚC BỊ CHẶN (đầu lượt + các lần nghỉ đã ngủ) cộng biên này. 02/12: chặn lúc
 # 10:44:55Z (Retry-After 1 giờ) nhưng hẹn tính từ đầu lượt 10:44:30 -> 11:44:31 gửi sớm 24 giây, lại bị 429.
 EDGE_MARGIN_SEC = 60
-# Hướng dẫn chính thức (flop.network/llms.txt, mục "Get Testnet FLOP", 08/12): "A `faucet_busy` refusal means nothing
-# was paid. A full queue can [...] withdraw an unsigned grant and record its nonce as failed. Wait `retryAfterSeconds`,
-# then sign a higher nonce." -> faucet_busy là kết quả CUỐI của nonce đó: không gửi lại cùng nonce (có thể đã bị ghi
-# hỏng -> lần gửi lại bị coi là từ chối, nghỉ tới 6 giờ). Khung ký sẵn cách nhau 1 giờ -> nonce cao hơn kế tiếp tới
-# giờ sau tối đa 1 giờ. "`transfer_failed` is final and unpaid: sign a higher nonce" -> khung kế tiếp (1 giờ).
+# Faucet bận: GIỮ nonce, đợt 15 lần x 20 giây, nghỉ ~20 phút (chủ ví chọn 09/12; testnet 07/12 bận ~3,5 giờ rồi
+# nhận được bằng CÙNG nonce). Hướng dẫn chính thức (llms.txt 08/12) nói faucet_busy có thể "record its nonce as
+# failed" -> nếu gửi lại nonce đó bị từ chối hẳn (4xx không kèm giờ chờ) thì KHÔNG nghỉ 6 giờ: nghỉ BUSY_WAIT rồi
+# dùng khung kế tiếp (nonce cao hơn). "`transfer_failed` is final and unpaid: sign a higher nonce" -> 1 giờ.
 # `agent_spend_missing` (lần nhận trước chưa chi cho miner): agent thường chi ngay sau khi nhận -> 2 giờ, tối đa ~12
 # lần/ngày nếu agent kẹt, thay vì 6 giờ.
 REFUSE_WAIT_BY_REASON = {"transfer_failed": 3600, "agent_spend_missing": 2 * 3600}
@@ -102,14 +101,6 @@ def _nonce_int(n) -> int:
 
 def _max_nonce(nonces) -> int:
     return max((_nonce_int(n) for n in nonces), default=-1)
-
-
-def _next_slot_ts(doc: dict, after_nonce) -> int:
-    """Giờ tới hạn của khung ký sẵn sớm nhất có nonce cao hơn `after_nonce`; hết khung -> 0."""
-    floor = _nonce_int(after_nonce)
-    later = [int(c.get("not_before") or 0) for c in doc.get("claims") or []
-             if isinstance(c, dict) and _nonce_int(c.get("nonce")) > floor]
-    return min(later) if later else 0
 
 
 def pick(doc: dict, state: dict, now: float):
@@ -181,26 +172,21 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         if st == 200 and body.get("success") is True:
             state.setdefault("used", []).append(c["nonce"])
             state.pop("pending", None)
+            state.pop("busy_nonce", None)
             state["last_ok_ts"] = int(now)
             state["next_ts"] = int(now) + fac.DAY + 120
             state["last_tx"] = str(body.get("txHash") or "")[:80]
             return f"claimed:{state['last_tx'][:18]}"
         queued = queued or reason == "grant_pending"
-        if reason == "faucet_busy" and not edge:
-            # Kết quả cuối, KHÔNG trả gì: bỏ nonce này, chờ giờ faucet báo rồi dùng khung kế tiếp (nonce cao hơn).
-            state.setdefault("used", []).append(c["nonce"])
-            state.pop("pending", None)
-            nxt = _next_slot_ts(doc, c["nonce"])
-            state["next_ts"] = max(now + slept + max(wait or 0, PAUSE_SEC), nxt) if nxt else now + CLOSED_WAIT
-            state["last_refusal"] = f"{st}:faucet_busy"
-            return "busy-new-nonce"
+        if reason == "faucet_busy":
+            state["busy_nonce"] = c["nonce"]                    # nhớ: nonce này từng bị bận (có thể bị ghi hỏng)
         if st == 429 and edge:
             # Cloudflare chặn tần suất theo IP: yêu cầu chưa tới faucet -> giữ nonce đang dở, nghỉ rồi thử lại.
             # Nếu faucet thật ra đã cấp (grant_pending trước đó), lượt sau thấy khoản nhận trên explorer.
             state["next_ts"] = now + slept + max(EDGE_LIMIT_WAIT, wait or 0) + EDGE_MARGIN_SEC
             state["last_refusal"] = "429:edge-rate-limit"
             return "edge-rate-limited:429"
-        if st >= 500 or st == 0 or reason in ("retry_later", "indexer_unavailable", "grant_pending"):
+        if st >= 500 or st == 0 or reason in ("retry_later", "indexer_unavailable", "grant_pending", "faucet_busy"):
             log(f"[{i + 1}/{TRIES}] faucet bận ({st} {detail}) — chờ {PAUSE_SEC}s, giữ nguyên nonce")
             if i < TRIES - 1:
                 sleep(PAUSE_SEC)
@@ -218,6 +204,8 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             state["last_refusal"] = f"{st}:{reason} (sau grant_pending)"
             return f"granted-queued:{st}"
         dflt = REFUSE_WAIT_BY_REASON.get(reason) or (3600 if st == 429 else fac.REFUSE_MIN)
+        if state.pop("busy_nonce", None) == c["nonce"] and reason not in REFUSE_WAIT_BY_REASON and st != 429:
+            dflt = BUSY_WAIT                                    # nonce bận bị ghi hỏng: không phải ví bị chặn
         state["next_ts"] = now + (max(60, wait) if wait is not None else dflt)
         state["last_refusal"] = f"{st}:{reason}"
         return f"refused:{st}:{reason}"
