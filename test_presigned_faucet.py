@@ -110,26 +110,38 @@ def test_unknown_5xx_retries_every_20s_bounded_then_keeps_the_same_nonce():
     assert sent2[0]["nonce"] == sent[0]["nonce"]
 
 
-def test_faucet_busy_is_final_and_next_try_uses_a_higher_nonce():
-    # llms.txt 08/12: "A faucet_busy refusal means nothing was paid [...] Wait retryAfterSeconds, then sign a higher nonce."
+def test_busy_faucet_retries_every_20s_bounded_then_keeps_the_same_nonce():
     sent, naps, st = [], [], {}
-    now = DAY0 + 20 * 3600                                      # 20:00Z: khung 19:05 vừa tới, khung kế 20:05
-    out = sp.run(_doc(), st, now, get=_get, sleep=naps.append, txs_fn=lambda a: [], log=lambda m: None,
-                 post=_post([(503, {"reason": "faucet_busy", "retryAfterSeconds": 30})], sent))
-    assert out == "busy-new-nonce" and len(sent) == 1 and naps == []
-    assert sent[0]["nonce"] in st["used"] and "pending" not in st and st["last_refusal"] == "503:faucet_busy"
-    assert st["next_ts"] == DAY0 + 20 * 3600 + 5 * 60          # chờ tới khung kế tiếp (nonce cao hơn)
-    sent2 = []
-    out2 = sp.run(_doc(), st, st["next_ts"], get=_get, txs_fn=lambda a: [],
-                  post=_post([(200, {"success": True, "txHash": "0x1"})], sent2))
-    assert out2.startswith("claimed") and int(sent2[0]["nonce"]) > int(sent[0]["nonce"])
+    now = DAY0 + 20 * 3600
+    out = sp.run(_doc(), st, now, get=_get, post=_post([(503, {"reason": "faucet_busy"})] * sp.TRIES, sent),
+                 txs_fn=lambda a: [], sleep=naps.append, log=lambda m: None)
+    assert out == "busy-retry-later" and len(sent) == sp.TRIES and naps == [sp.PAUSE_SEC] * (sp.TRIES - 1)
+    assert len({b["nonce"] for b in sent}) == 1 and st["pending"] == sent[0]["nonce"]
+    assert st["next_ts"] == now + sp.BUSY_WAIT
+    sent2 = []                                                  # đợt sau: CÙNG nonce dù đã có khung mới hơn
+    out2 = sp.run(_doc(), st, now + 3700, get=_get, post=_post([(200, {"success": True, "txHash": "0x1"})], sent2),
+                  txs_fn=lambda a: [])
+    assert out2.startswith("claimed") and sent2[0]["nonce"] == sent[0]["nonce"] and "busy_nonce" not in st
 
 
-def test_faucet_busy_long_retry_after_is_honoured():
+def test_busy_nonce_recorded_as_failed_moves_to_the_next_slot_soon():
+    # llms.txt 08/12: faucet_busy có thể "record its nonce as failed" -> gửi lại bị từ chối hẳn: không nghỉ 6 giờ.
     sent, st = [], {}
     now = DAY0 + 20 * 3600
-    sp.run(_doc(), st, now, get=_get, sleep=lambda s: None, txs_fn=lambda a: [], log=lambda m: None,
-           post=_post([(503, {"reason": "faucet_busy", "retryAfterSeconds": 7200})], sent))
+    post = _post([(503, {"reason": "faucet_busy"}), (400, {"reason": "nonce_failed"})], sent)
+    out = sp.run(_doc(), st, now, get=_get, post=post, txs_fn=lambda a: [], sleep=lambda s: None, log=lambda m: None)
+    assert out == "refused:400:nonce_failed" and st["next_ts"] == now + sp.BUSY_WAIT and "busy_nonce" not in st
+    sent2 = []
+    sp.run(_doc(), st, st["next_ts"], get=_get, txs_fn=lambda a: [],
+           post=_post([(200, {"success": True, "txHash": "0x2"})], sent2))
+    assert int(sent2[0]["nonce"]) > int(sent[0]["nonce"])     # khung kế tiếp, nonce cao hơn
+
+
+def test_wallet_level_refusal_after_busy_keeps_its_own_wait():
+    sent, st = [], {}
+    now = DAY0 + 20 * 3600
+    post = _post([(503, {"reason": "faucet_busy"}), (403, {"reason": "agent_spend_missing"})], sent)
+    sp.run(_doc(), st, now, get=_get, post=post, txs_fn=lambda a: [], sleep=lambda s: None, log=lambda m: None)
     assert st["next_ts"] == now + 7200
 
 
