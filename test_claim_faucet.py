@@ -54,15 +54,25 @@ def test_bad_or_empty_seed_stops(capsys):
         assert cf.main([], prompt=lambda p, r=raw: r, get=_get, post=_post_seq([], []), sleep=lambda s: None) == 1
 
 
-def test_busy_faucet_is_retried_with_the_same_nonce_then_claims(capsys):
+def test_busy_faucet_is_retried_with_a_higher_nonce_then_claims(capsys):
+    # llms.txt 08/12: faucet_busy = không trả gì -> chờ rồi ký nonce cao hơn.
     sent, naps = [], []
     ok = (200, {"success": True, "amount": 10, "txHash": "0xabc", "status": "included"})
     code = cf.main(["--expect", _addr()], prompt=lambda p: "0x" + SEED.upper() + " ", get=_get,
                    post=_post_seq([(503, {"reason": "faucet_busy"}), (503, {"reason": "faucet_busy"}), ok], sent),
                    sleep=naps.append)
-    assert code == 0 and len(sent) == 3 and len({b["nonce"] for b in sent}) == 1
+    nonces = [int(b["nonce"]) for b in sent]
+    assert code == 0 and len(sent) == 3 and nonces == sorted(set(nonces))
     assert naps == [cf.PAUSE_SEC, cf.PAUSE_SEC] and "0xabc" in capsys.readouterr().out
     assert all(SEED not in b["signature"] for b in sent)
+
+
+def test_unknown_5xx_is_retried_with_the_same_nonce(capsys):
+    sent = []
+    ok = (200, {"success": True, "amount": 10, "txHash": "0xabc"})
+    code = cf.main(["--expect", _addr()], prompt=lambda p: SEED, get=_get,
+                   post=_post_seq([(503, {"reason": "retry_later"}), ok], sent), sleep=lambda s: None)
+    assert code == 0 and len(sent) == 2 and sent[0]["nonce"] == sent[1]["nonce"]
 
 
 def test_final_refusal_stops_without_looping():

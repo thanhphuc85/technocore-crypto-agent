@@ -8,8 +8,8 @@ An toàn:
 - Seed nhập ẨN (getpass), chỉ nằm trong RAM, không ghi file, không in ra, không đi qua dòng lệnh.
 - Địa chỉ suy ra phải đúng ví mong đợi (`--expect <SS58>`); không truyền thì hỏi xác nhận trước khi ký.
 - Dùng đúng logic đã review của agent (flop_agent_claim.run_step): kiểm /chain testnet + genesis, /limits open,
-  ký `flop-faucet-agent/v1|<genesis>|<address>|<nonce>`, POST /v1/testnet/agent-claims. Lỗi tạm thời (faucet bận,
-  5xx) thì gửi lại CÙNG nonce — faucet hứa không trả hai lần. Bị từ chối (vd. chưa đủ 24 giờ, chưa chi lần trước)
+  ký `flop-faucet-agent/v1|<genesis>|<address>|<nonce>`, POST /v1/testnet/agent-claims. Lỗi tạm thời (5xx) thì gửi
+  lại CÙNG nonce — faucet hứa không trả hai lần; `faucet_busy` (không trả gì) thì ký nonce MỚI cao hơn. Bị từ chối (vd. chưa đủ 24 giờ, chưa chi lần trước)
   thì dừng, không gõ lặp.
 - Chạy song song với agent không sao: faucet chỉ cấp 10 FLOP / ví / 24 giờ, và agent tự phát hiện khoản vừa nhận
   trên chain (incoming_grants) nên không xin thừa.
@@ -39,7 +39,7 @@ UA = "technocore-agent-manual-claim"
 TRIES = 15
 PAUSE_SEC = 20
 # Kết quả tạm thời của run_step (faucet quá tải làm /chain hoặc /limits đọc hụt, hoặc 5xx lúc POST): thử lại.
-TRANSIENT = ("retry:", "error-post", "error-read", "chain-mismatch:None", "faucet-closed:None", "faucet-closed:unknown")
+TRANSIENT = ("retry:", "busy-new-nonce", "error-post", "error-read", "chain-mismatch:None", "faucet-closed:None", "faucet-closed:unknown")
 
 
 def http_get(url):
@@ -109,7 +109,8 @@ def main(argv=None, *, prompt=getpass.getpass, confirm=input, get=http_get, post
             return 0
         if not outcome.startswith(TRANSIENT):
             return 2
-        print(f"Faucet đang bận, chờ {PAUSE_SEC} giây rồi thử lại (giữ nguyên nonce)…")
+        print(f"Faucet đang bận, chờ {PAUSE_SEC} giây rồi thử lại"
+              + (" (nonce mới)…" if outcome.startswith("busy-new-nonce") else " (giữ nguyên nonce)…"))
         sleep(PAUSE_SEC)
     return 2
 

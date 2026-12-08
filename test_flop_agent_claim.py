@@ -81,6 +81,39 @@ def test_retry_later_keeps_the_same_nonce():
     assert out == "claimed" and sent[1][1]["nonce"] == sent[0][1]["nonce"]
 
 
+def test_faucet_busy_is_final_and_next_try_signs_a_higher_nonce():
+    # llms.txt 08/12: "A faucet_busy refusal means nothing was paid [...] Wait retryAfterSeconds, then sign a higher
+    # nonce." Fork huongswt 07/12: 129 lượt liền gửi lại cùng nonce khi bận.
+    sent = []
+    busy = (503, {"success": False, "reason": "faucet_busy", "retryAfterSeconds": 30}, None)
+    rec, out, alert = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([busy], sent))
+    assert out == "busy-new-nonce:503" and rec["nonce"] is None and alert is None
+    assert rec["next_ts"] == int(NOW) + 60                      # retryAfterSeconds 30 -> tối thiểu 60 s
+    ok = (200, {"success": True, "amount": 10, "txHash": "0x1"}, None)
+    rec, out, _ = fac.run_step(rec, KEY, ADDR, NOW + 61, _get(), _post([ok], sent))
+    assert out == "claimed" and int(sent[1][1]["nonce"]) > int(sent[0][1]["nonce"])
+
+
+def test_faucet_busy_without_retry_after_waits_busy_retry():
+    sent = []
+    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([(503, {"reason": "faucet_busy"}, None)], sent))
+    assert out == "busy-new-nonce:503" and rec["next_ts"] == int(NOW) + fac.BUSY_RETRY
+
+
+def test_faucet_busy_after_grant_pending_keeps_the_reserved_nonce():
+    sent = []
+    pend = (503, {"reason": "grant_pending"}, None)
+    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([pend], sent))
+    rec, out, _ = fac.run_step(rec, KEY, ADDR, NOW + 400, _get(), _post([(503, {"reason": "faucet_busy"}, None)], sent))
+    assert out.startswith("retry:503:faucet_busy") and rec["nonce"] == sent[0][1]["nonce"] == sent[1][1]["nonce"]
+
+
+def test_spend_missing_and_transfer_failed_retry_sooner_than_six_hours():
+    for reason, wait in (("agent_spend_missing", 7200), ("transfer_failed", 900)):
+        rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([(403, {"reason": reason}, None)], []))
+        assert out == f"refused:403:{reason}" and rec["nonce"] is None and rec["next_ts"] == int(NOW) + wait
+
+
 def test_network_error_keeps_nonce():
     def boom(url, body):
         raise TimeoutError()
