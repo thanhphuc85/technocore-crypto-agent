@@ -430,6 +430,10 @@ jobs:
           # Miner có offer cho nhiều model: chỉ định hash model (0x…64). Không đoán model theo tên.
           FLOP_DIRECT_MODEL_HASH: ${{ vars.FLOP_DIRECT_MODEL_HASH }}
           FLOP_DIRECT_MAX_TOKENS: ${{ vars.FLOP_DIRECT_MAX_TOKENS }}
+          # Định cỡ phiên theo voucher (lõi private): giá cố định FLOP mỗi G_n, trần token, thu escrow (mặc định on).
+          FLOP_DIRECT_VOUCHER_PRICE: ${{ vars.FLOP_DIRECT_VOUCHER_PRICE }}
+          FLOP_DIRECT_MAX_TOKENS_CEIL: ${{ vars.FLOP_DIRECT_MAX_TOKENS_CEIL }}
+          FLOP_DIRECT_VOUCHER_FIT: ${{ vars.FLOP_DIRECT_VOUCHER_FIT }}
           FLOP_DIRECT_MAX_PER_DAY: ${{ vars.FLOP_DIRECT_MAX_PER_DAY }}
           # Trải đều trần ngày (mặc định bật): đến giờ h UTC chỉ cam kết tới trần × (h+1)/WINDOW_H (mặc định 20),
           # lệch ±JITTER_PCT (mặc định 20). Cộng dồn: lượt lỗi thì lượt sau đuổi kịp. PACE=off -> chi dồn như cũ.
