@@ -11,6 +11,9 @@ Không cần seed. Mỗi lần chạy (Task Scheduler mỗi 30 phút):
    -> bỏ nonce đó, hẹn đúng giờ faucet báo (không báo: 1 giờ với `transfer_failed`, 2 giờ với `agent_spend_missing`,
    429 -> 1 giờ, nonce từng bị bận -> ~20 phút rồi dùng khung kế tiếp, còn lại 6 giờ).
    Không bao giờ gõ lặp khi bị từ chối (hướng dẫn chính thức: "Never retry a refusal in a loop").
+5. Làn bất đồng bộ (faucet /chain báo `asyncClaims: true`, từ 10/12): gửi kèm "async": true; faucet trả 202 + biên
+   nhận -> hỏi GET <claimPath>/status (biên nhận ở header Authorization, không in ra log) tới khi included / finalized
+   (đã nhận) hoặc 502 transfer_failed. Chưa xong trong lượt -> lưu biên nhận, lượt lịch sau hỏi tiếp, không gửi lại.
 
 Cách chạy:  python tools/send_presigned_claim.py   (mặc định đọc %USERPROFILE%\\.flop-faucet\\faucet_presigned.json)
 Trạng thái lưu cạnh file chữ ký (faucet_presigned_state.json). Đặt lịch: tools/install_faucet_task.ps1.
@@ -61,6 +64,79 @@ EDGE_MARGIN_SEC = 60
 # `agent_spend_missing` (lần nhận trước chưa chi cho miner): agent thường chi ngay sau khi nhận -> 2 giờ, tối đa ~12
 # lần/ngày nếu agent kẹt, thay vì 6 giờ.
 REFUSE_WAIT_BY_REASON = {"transfer_failed": 3600, "agent_spend_missing": 2 * 3600}
+# LÀN BẤT ĐỒNG BỘ (llms.txt "Get Testnet FLOP", 10/12): /chain báo `asyncClaims: true` -> gửi kèm "async": true. Faucet
+# trả 202 {status: "pending", receipt, Retry-After} = đã giữ chỗ trong sổ; chờ Retry-After rồi hỏi
+# GET <claimPath>/status với "Authorization: Bearer <receipt>" tới khi 200 (included / finalized) hoặc 502
+# (transfer_failed). Biên nhận chỉ nằm trong file trạng thái trên máy, KHÔNG in ra log, KHÔNG đưa vào URL.
+POLL_MIN_SEC = 10                  # nhịp hỏi trạng thái tối thiểu (Retry-After nhỏ hơn thì vẫn chờ chừng này)
+POLL_MAX_SEC = 60                  # Retry-After lớn hơn thì lượt này dừng, lượt lịch sau (5 phút) hỏi tiếp
+POLL_TRIES = 8                     # tối đa số lần hỏi trong một lượt (~1–8 phút), còn chờ thì lượt sau hỏi tiếp
+POLL_ERROR_WAIT = 300              # hỏi trạng thái lỗi mạng / 5xx khác: giữ biên nhận, thử lại sau chừng này
+DONE_STATES = ("included", "finalized")
+
+
+def http_get_receipt(url: str, receipt: str):
+    """GET trạng thái làn async với biên nhận ở header (không ở URL). -> (status, JSON | None, headers)."""
+    r = requests.get(url, headers={"User-Agent": UA, "Authorization": f"Bearer {receipt}"}, timeout=30)
+    try:
+        data = r.json() if r.content else None
+    except ValueError:
+        data = None
+    return r.status_code, data, dict(r.headers)
+
+
+def _granted(state: dict, nonce: str, now: float, tx: str) -> None:
+    state.setdefault("used", []).append(nonce)
+    for k in ("pending", "busy_nonce", "receipt"):
+        state.pop(k, None)
+    state["last_ok_ts"] = int(now)
+    state["next_ts"] = int(now) + fac.DAY + 120
+    state["last_tx"] = str(tx or "")[:80]
+
+
+def follow_receipt(state: dict, now: float, url: str, *, get_receipt=http_get_receipt, sleep=time.sleep,
+                   first_wait=None, log=print, slept: int = 0):
+    """Hỏi trạng thái biên nhận async đang giữ. -> kết quả ngắn, hoặc None nếu biên nhận không còn dùng được
+    (401/404: bỏ biên nhận, gửi lại CÙNG nonce — faucet hứa cùng nonce không trả hai lần)."""
+    receipt, nonce = state.get("receipt"), state.get("pending")
+    wait = first_wait
+    for i in range(POLL_TRIES):
+        if wait:
+            w = max(POLL_MIN_SEC, int(wait))
+            if w > POLL_MAX_SEC:
+                state["next_ts"] = now + slept + w
+                return "async-pending"
+            sleep(w)
+            slept += w
+        try:
+            st, body, hdr = get_receipt(url, receipt)
+        except Exception as e:
+            state["next_ts"] = now + slept + POLL_ERROR_WAIT
+            return f"async-poll-error:{type(e).__name__}"
+        body = body if isinstance(body, dict) else {}
+        status = str(body.get("status") or body.get("reason") or "")[:40]
+        if st == 200 and status in DONE_STATES:
+            _granted(state, nonce, now + slept, body.get("txHash"))
+            return f"claimed-async:{status}:{state['last_tx'][:18]}"
+        if st == 502 or status == "transfer_failed":
+            state.setdefault("used", []).append(nonce)
+            for k in ("pending", "receipt", "busy_nonce"):
+                state.pop(k, None)
+            state["next_ts"] = now + slept + REFUSE_WAIT_BY_REASON["transfer_failed"]
+            state["last_refusal"] = f"{st}:transfer_failed"
+            return f"refused:{st}:transfer_failed"
+        if st in (401, 403, 404, 410):
+            state.pop("receipt", None)
+            log(f"biên nhận async không còn dùng được ({st}) — gửi lại cùng nonce")
+            return None
+        if st == 202 or (st == 200 and status == "pending"):
+            wait = fac._wait_s(hdr, body) or POLL_MIN_SEC
+            log(f"[{i + 1}/{POLL_TRIES}] faucet đang xử lý (async {status or st}) — chờ {max(POLL_MIN_SEC, wait)}s")
+            continue
+        state["next_ts"] = now + slept + POLL_ERROR_WAIT          # 5xx khác / 429: giữ biên nhận, lượt sau hỏi lại
+        return f"async-poll-retry:{st}"
+    state["next_ts"] = now + slept + POLL_MIN_SEC * 6
+    return "async-pending"
 
 
 def wallet_txs(address: str):
@@ -119,7 +195,7 @@ def pick(doc: dict, state: dict, now: float):
 
 
 def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs_fn=wallet_txs, sleep=time.sleep,
-        log=print) -> str:
+        log=print, get_receipt=http_get_receipt) -> str:
     """Một lượt; sửa `state` tại chỗ; trả kết quả ngắn."""
     addr, gen = doc.get("address") or "", str(doc.get("genesis") or "").lower()
     if now < int(state.get("next_ts") or 0):
@@ -132,6 +208,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             state["next_ts"] = last + fac.DAY + 120
             state["last_ok_ts"] = max(int(state.get("last_ok_ts") or 0), last)
             state.pop("pending", None)
+            state.pop("receipt", None)
             return "already-granted"
     base = fac.base_url()
     try:
@@ -151,6 +228,12 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
     if ls != 200 or fau.get("status") != "open" or not isinstance(path, str) or not path.startswith("/"):
         state["next_ts"] = now + CLOSED_WAIT
         return f"faucet-closed:{fau.get('status')}"
+    use_async = chain.get("asyncClaims") is True
+    status_url = f"{base}{path.rstrip('/')}/status"
+    if state.get("receipt") and state.get("pending"):
+        out = follow_receipt(state, now, status_url, get_receipt=get_receipt, sleep=sleep, log=log)
+        if out is not None:
+            return out
     c = pick(doc, state, now)
     if c is None:
         left = sum(1 for x in doc.get("claims") or [] if int(x.get("not_before") or 0) > now)
@@ -161,7 +244,10 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
     slept = 0                                           # giây đã ngủ trong lượt (giờ thật = now + slept)
     for i in range(TRIES):
         try:
-            st, body, hdr = post(f"{base}{path}", {"address": addr, "nonce": c["nonce"], "signature": c["signature"]})
+            req = {"address": addr, "nonce": c["nonce"], "signature": c["signature"]}
+            if use_async:
+                req["async"] = True
+            st, body, hdr = post(f"{base}{path}", req)
         except Exception as e:
             st, body, hdr = 0, {"reason": type(e).__name__}, {}
         edge = not isinstance(body, dict)               # không phải JSON của faucet (trang lỗi của Cloudflare)
@@ -170,13 +256,22 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         detail = reason or str(body.get("error") or "")[:60]   # faucet 01/12 trả {"error": "Faucet busy; ..."}
         wait = fac._wait_s(hdr, body)
         if st == 200 and body.get("success") is True:
-            state.setdefault("used", []).append(c["nonce"])
-            state.pop("pending", None)
-            state.pop("busy_nonce", None)
-            state["last_ok_ts"] = int(now)
-            state["next_ts"] = int(now) + fac.DAY + 120
-            state["last_tx"] = str(body.get("txHash") or "")[:80]
+            _granted(state, c["nonce"], now, body.get("txHash"))
             return f"claimed:{state['last_tx'][:18]}"
+        if st == 202 and isinstance(body.get("receipt"), str) and body["receipt"]:
+            # Làn async: faucet đã giữ chỗ cho nonce này -> giữ biên nhận (trong file trạng thái), hỏi trạng thái.
+            state["receipt"] = body["receipt"]
+            log(f"faucet nhận yêu cầu async (202 {str(body.get('status') or '')[:20]}) — chờ kết quả")
+            out = follow_receipt(state, now, status_url, get_receipt=get_receipt, sleep=sleep, log=log,
+                                 first_wait=wait or POLL_MIN_SEC, slept=slept)
+            if out is not None:
+                return out
+            state["next_ts"] = now + slept + POLL_MIN_SEC * 6    # biên nhận hỏng ngay: lượt sau gửi lại cùng nonce
+            return "async-receipt-lost"
+        if st == 202:
+            # 202 mà không có biên nhận: faucet đã nhận nhưng không cho cách hỏi -> giữ nonce, lượt sau gửi lại CÙNG nonce.
+            state["next_ts"] = now + slept + POLL_ERROR_WAIT
+            return "async-accepted-no-receipt"
         queued = queued or reason == "grant_pending"
         if reason == "faucet_busy":
             state["busy_nonce"] = c["nonce"]                    # nhớ: nonce này từng bị bận (có thể bị ghi hỏng)
