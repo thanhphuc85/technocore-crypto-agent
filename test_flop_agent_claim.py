@@ -338,3 +338,22 @@ def test_no_async_without_chain_flag_or_receipt_reader():
     fac.run_step({}, KEY, ADDR, NOW, _get(CHAIN), _post([ok], sent), http_get_receipt=_rcpt([], []))
     fac.run_step({}, KEY, ADDR, NOW, _get(ACHAIN), _post([ok], sent))
     assert all("async" not in body for _, body in sent)
+
+
+def test_edge_queue_busy_keeps_the_same_nonce():
+    # llms.txt 10/12: `queue: "busy"` = edge/proxy đầy trước khi tới faucet -> gửi lại ĐÚNG yêu cầu sau Retry-After.
+    sent = []
+    busy = (503, {"reason": "faucet_busy", "queue": "busy"}, {"Retry-After": "90"})
+    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([busy], sent))
+    assert out == "busy-edge-keep-nonce:503" and rec["nonce"] == sent[0][1]["nonce"]
+    assert rec["next_ts"] == int(NOW) + 90
+    ok = (200, {"success": True, "amount": 10, "txHash": "0x1"}, None)
+    rec2, out2, _ = fac.run_step(rec, KEY, ADDR, NOW + 300, _get(), _post([ok], sent))
+    assert out2 == "claimed" and sent[1][1]["nonce"] == sent[0][1]["nonce"]
+
+
+def test_faucet_queue_busy_without_edge_flag_still_signs_a_higher_nonce():
+    sent = []
+    busy = (503, {"reason": "faucet_busy", "queue": "full"}, None)
+    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([busy], sent))
+    assert out == "busy-new-nonce:503" and rec["nonce"] is None
