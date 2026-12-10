@@ -277,3 +277,87 @@ def test_edge_block_wait_counts_from_the_block_not_the_run_start(monkeypatch):
     out = sp.run(_doc(), st, now, get=_get, sleep=lambda s: None, txs_fn=lambda a: [], post=post)
     assert out == "edge-rate-limited:429" and len(sent) == 4
     assert st["next_ts"] == now + 3 * sp.PAUSE_SEC + 3600 + sp.EDGE_MARGIN_SEC
+
+
+# --- làn bất đồng bộ (asyncClaims, 10/12) ------------------------------------------------------------------------
+
+def _get_async(url):
+    return (200, {"network": "testnet", "genesisHash": GEN, "asyncClaims": True}) if url.endswith("/chain") \
+        else (200, LIMITS)
+
+
+def _poll(responses, seen):
+    it = iter(responses)
+
+    def get_receipt(url, receipt):
+        seen.append((url, receipt))
+        st, data = next(it)
+        return st, data, {}
+    return get_receipt
+
+
+def test_async_lane_sends_async_true_then_polls_the_receipt_until_finalized():
+    sent, seen, naps, logs, st = [], [], [], [], {}
+    now = DAY0 + 20 * 3600
+    post = _post([(202, {"status": "pending", "receipt": "rcpt-SECRET"})], sent)
+    polls = _poll([(202, {"status": "pending"}), (200, {"status": "finalized", "txHash": "0xfeed"})], seen)
+    out = sp.run(_doc(), st, now, get=_get_async, post=post, txs_fn=lambda a: [], sleep=naps.append,
+                 log=logs.append, get_receipt=polls)
+    assert sent[0]["async"] is True and out.startswith("claimed-async:finalized")
+    assert seen[0] == ("https://faucet.flop.network/v1/testnet/agent-claims/status", "rcpt-SECRET")
+    assert "rcpt-SECRET" not in seen[0][0] and not any("rcpt-SECRET" in m for m in logs)   # không vào URL / log
+    assert "receipt" not in st and "pending" not in st and st["last_tx"] == "0xfeed"
+    assert st["next_ts"] == int(now + sum(naps)) + fac.DAY + 120 and all(n >= sp.POLL_MIN_SEC for n in naps)
+
+
+def test_sync_faucet_does_not_send_async():
+    sent, st = [], {}
+    sp.run(_doc(), st, DAY0 + 20 * 3600, get=_get, post=_post([(200, {"success": True, "txHash": "0x1"})], sent),
+           txs_fn=lambda a: [])
+    assert "async" not in sent[0]
+
+
+def test_async_still_pending_keeps_the_receipt_and_next_run_polls_without_posting():
+    sent, st = [], {}
+    now = DAY0 + 20 * 3600
+    polls = _poll([(202, {"status": "pending"})] * sp.POLL_TRIES, [])
+    out = sp.run(_doc(), st, now, get=_get_async, post=_post([(202, {"status": "pending", "receipt": "r1"})], sent),
+                 txs_fn=lambda a: [], sleep=lambda s: None, log=lambda m: None, get_receipt=polls)
+    assert out == "async-pending" and st["receipt"] == "r1" and st["pending"] == sent[0]["nonce"]
+    seen = []
+    out2 = sp.run(_doc(), st, st["next_ts"], get=_get_async, post=None, txs_fn=lambda a: [],
+                  sleep=lambda s: None, log=lambda m: None,
+                  get_receipt=_poll([(200, {"status": "included", "txHash": "0x9"})], seen))
+    assert out2.startswith("claimed-async:included") and len(seen) == 1 and len(sent) == 1   # không POST lại
+
+
+def test_async_transfer_failed_moves_to_a_higher_nonce_in_an_hour():
+    sent, st = [], {}
+    now = DAY0 + 20 * 3600
+    out = sp.run(_doc(), st, now, get=_get_async, post=_post([(202, {"status": "pending", "receipt": "r"})], sent),
+                 txs_fn=lambda a: [], sleep=lambda s: None, log=lambda m: None,
+                 get_receipt=_poll([(502, {"status": "transfer_failed"})], []))
+    assert out == "refused:502:transfer_failed" and sent[0]["nonce"] in st["used"] and "receipt" not in st
+    assert st["next_ts"] == now + sp.POLL_MIN_SEC + 3600
+
+
+def test_lost_receipt_resends_the_same_nonce():
+    st = {"pending": "123", "receipt": "old"}
+    doc = _doc()
+    doc["claims"].append({"nonce": "123", "signature": "0x00", "not_before": DAY0})
+    sent = []
+    out = sp.run(doc, st, DAY0 + 20 * 3600, get=_get_async, txs_fn=lambda a: [], sleep=lambda s: None,
+                 log=lambda m: None, get_receipt=_poll([(404, {})], []),
+                 post=_post([(200, {"success": True, "txHash": "0x5"})], sent))
+    assert out.startswith("claimed") and sent[0]["nonce"] == "123"
+
+
+def test_long_retry_after_defers_to_the_next_scheduled_run():
+    st = {}
+    now = DAY0 + 20 * 3600
+
+    def post(url, body):
+        return 202, {"status": "pending", "receipt": "r"}, {"Retry-After": "600"}
+    out = sp.run(_doc(), st, now, get=_get_async, post=post, txs_fn=lambda a: [], sleep=lambda s: 1 / 0,
+                 log=lambda m: None, get_receipt=None)
+    assert out == "async-pending" and st["next_ts"] == now + 600 and st["receipt"] == "r"
