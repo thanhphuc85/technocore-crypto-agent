@@ -6043,8 +6043,7 @@ def direct_session_step(state: dict, private_key, now: int) -> str:
         rpc_url = direct_rpc_url(network)
 
         def rpc_call(method, params):
-            r = requests.post(rpc_url, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
-                              headers={"User-Agent": UA, "Content-Type": "application/json"}, timeout=20)
+            r = _rpc_post_retry_429(rpc_url, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, 20)
             r.raise_for_status()
             d = r.json() or {}
             if "result" not in d:
@@ -6059,9 +6058,8 @@ def direct_session_step(state: dict, private_key, now: int) -> str:
             # Nonce TIẾP THEO của ví (system_accountNextIndex: tính cả giao dịch còn trong pool) — để gỡ sớm khoản giữ
             # "không rõ kết quả" khi chain chứng minh không gì được gửi. Không có RPC thì explorer (chỉ khi số đọc sống).
             if rpc_url:
-                r = requests.post(rpc_url, json={"jsonrpc": "2.0", "id": 1, "method": "system_accountNextIndex",
-                                                 "params": [addr]},
-                                  headers={"User-Agent": UA, "Content-Type": "application/json"}, timeout=15)
+                r = _rpc_post_retry_429(rpc_url, {"jsonrpc": "2.0", "id": 1, "method": "system_accountNextIndex",
+                                                  "params": [addr]}, 15)
                 r.raise_for_status()
                 v = (r.json() or {}).get("result")
                 return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
@@ -6184,6 +6182,28 @@ def direct_rpc_free_balance(call, addr):
         return None
     free, frozen = int.from_bytes(b[16:32], "little"), int.from_bytes(b[48:64], "little")
     return _D(max(0, free - frozen)) / _D(10) ** 18
+
+
+# RPC công khai testnet (Cloudflare) 10/12 trả 429 CHẬP CHỜN cho cả IP runner lẫn IP nhà (đo: 429 rồi 3 giây sau 200)
+# -> một 429 làm hỏng cả lượt kiểm RPC (nghỉ chung 4 phút). Thử lại tối đa RPC_429_TRIES lần, chờ Retry-After (kẹp
+# RPC_429_WAIT_MAX) hoặc 3/6/9 giây; tổng chờ tối đa ~30 giây. Lỗi khác trả ngay như cũ.
+RPC_429_TRIES = 4
+RPC_429_WAIT_MAX = 10
+
+
+def _rpc_post_retry_429(url, body, timeout, sleep=time.sleep, post=None):
+    post = post or requests.post
+    r = None
+    for i in range(RPC_429_TRIES):
+        r = post(url, json=body, headers={"User-Agent": UA, "Content-Type": "application/json"}, timeout=timeout)
+        if r.status_code != 429 or i == RPC_429_TRIES - 1:
+            return r
+        try:
+            wait = float(r.headers.get("Retry-After") or 0)
+        except (TypeError, ValueError):
+            wait = 0
+        sleep(min(RPC_429_WAIT_MAX, wait if wait > 0 else 3 * (i + 1)))
+    return r
 
 
 def direct_rpc_not_ready(call) -> str:

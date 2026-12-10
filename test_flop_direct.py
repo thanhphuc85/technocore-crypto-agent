@@ -4362,3 +4362,36 @@ def test_escrow_recovery_refund_fee_follows_the_fee_multiplier_not_the_open_fee(
     # sẽ lấy lại kênh 3.3 và mất ~2.27 phí cho 3.3.
     assert cli.recover_calls == [] and r["recover_held"] == 1
     assert any("~2.273" in m for m in logs)
+
+
+class _Resp:
+    def __init__(self, code, headers=None):
+        self.status_code, self.headers = code, headers or {}
+
+
+def test_rpc_post_retries_intermittent_429_then_succeeds():
+    # RPC công khai 10/12: 429 chập chờn (429 rồi 3 giây sau 200) -> thử lại thay vì bỏ cả lượt.
+    seq, naps = iter([_Resp(429), _Resp(429, {"Retry-After": "2"}), _Resp(200)]), []
+    r = ac._rpc_post_retry_429("https://rpc", {"m": 1}, 5, sleep=naps.append, post=lambda *a, **k: next(seq))
+    assert r.status_code == 200 and naps == [3, 2.0]
+
+
+def test_rpc_post_gives_up_after_bounded_tries_and_caps_waits():
+    calls, naps = [], []
+
+    def post(*a, **k):
+        calls.append(1)
+        return _Resp(429, {"Retry-After": "3600"})
+    r = ac._rpc_post_retry_429("https://rpc", {}, 5, sleep=naps.append, post=post)
+    assert r.status_code == 429 and len(calls) == ac.RPC_429_TRIES
+    assert naps == [ac.RPC_429_WAIT_MAX] * (ac.RPC_429_TRIES - 1)
+
+
+def test_rpc_post_does_not_retry_other_errors():
+    calls = []
+
+    def post(*a, **k):
+        calls.append(1)
+        return _Resp(503)
+    assert ac._rpc_post_retry_429("https://rpc", {}, 5, sleep=lambda s: 1 / 0, post=post).status_code == 503
+    assert len(calls) == 1
