@@ -36,7 +36,8 @@ SIG_FAIL_PAUSE = 7 * DAY
 REFUSE_MIN = 6 * 3600              # bị từ chối không kèm giờ chờ -> thử lại sau ≥ 6 giờ
 # Hướng dẫn chính thức (llms.txt, 08/12): "A `faucet_busy` refusal means nothing was paid. A full queue can [...]
 # withdraw an unsigned grant and record its nonce as failed. Wait `retryAfterSeconds`, then sign a higher nonce."
-# -> faucet_busy là kết quả CUỐI: bỏ nonce, lượt sau ký nonce mới (cao hơn). Fork huongswt 07/12: 129 lượt liền gửi
+# -> faucet_busy là kết quả CUỐI: bỏ nonce, lượt sau ký nonce mới (cao hơn). NGOẠI LỆ (llms.txt 10/12): kèm
+# `queue: "busy"` (edge/proxy đầy, chưa tới faucet) -> giữ nonce, chờ Retry-After, gửi lại đúng yêu cầu. Fork huongswt 07/12: 129 lượt liền gửi
 # lại cùng nonce khi bận. Faucet không báo giờ chờ -> BUSY_RETRY.
 BUSY_RETRY = 300
 # Từ chối không kèm giờ chờ, theo lý do (mặc định REFUSE_MIN): `transfer_failed` "is final and unpaid: sign a higher
@@ -314,6 +315,10 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
                                "Agent tạm dừng xin 7 ngày; cần FLOP xác nhận faucet có nhận ví ed25519 không."))
         if reason == "grant_pending":
             rec["queued"] = nonce                                # faucet đã nhận nonce này, đang xếp hàng cấp
+        if reason == "faucet_busy" and str(body.get("queue") or "") == "busy":
+            # llms.txt 10/12: `queue: "busy"` = hàng đợi ở tầng edge/proxy đầy TRƯỚC khi tới faucet -> chưa ghi gì cho
+            # nonce này: GIỮ nonce, chờ Retry-After rồi gửi lại ĐÚNG yêu cầu đã ký.
+            return done(f"busy-edge-keep-nonce:{st}", retry=max(60, wait) if wait is not None else BUSY_RETRY)
         if reason == "faucet_busy" and rec.get("queued") != nonce:
             # Kết quả cuối, không trả gì (nonce có thể đã bị ghi hỏng): nonce mới cho lượt sau.
             rec["nonce"] = None
