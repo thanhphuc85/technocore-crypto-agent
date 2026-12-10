@@ -274,3 +274,67 @@ def test_grant_pending_then_429_on_the_same_nonce_counts_as_claimed():
 def test_429_on_a_fresh_nonce_is_still_a_refusal():
     rec, out, _ = fac.run_step({"queued": "123"}, KEY, ADDR, NOW, _get(), _post([(429, {}, None)], []))
     assert out == "refused:429:" and not rec.get("last_ok_ts")
+
+
+# --- làn bất đồng bộ (asyncClaims, 10/12) ------------------------------------------------------------------------
+
+ACHAIN = dict(CHAIN, asyncClaims=True)
+
+
+def _rcpt(responses, seen):
+    it = iter(responses)
+
+    def g(url, receipt):
+        seen.append((url, receipt))
+        st, data, hdr = next(it)
+        return st, data, hdr or {}
+    return g
+
+
+def test_async_post_keeps_receipt_then_next_run_polls_once_and_claims():
+    sent, seen = [], []
+    acc = (202, {"status": "pending", "receipt": "rcpt-SECRET"}, {"Retry-After": "5"})
+    rec, out, alert = fac.run_step({}, KEY, ADDR, NOW, _get(ACHAIN), _post([acc], sent),
+                                   http_get_receipt=_rcpt([], seen))
+    assert sent[0][1]["async"] is True and out == "async-accepted" and alert is None
+    assert rec["receipt"] == "rcpt-SECRET" and rec["nonce"] == sent[0][1]["nonce"]
+    assert rec["next_ts"] == int(NOW) + fac.ASYNC_POLL_MIN and seen == []          # không ngủ chờ trong lượt
+    fin = (200, {"status": "finalized", "txHash": "0xfeed", "amount": 10}, None)
+    rec2, out2, alert2 = fac.run_step(rec, KEY, ADDR, NOW + 300, _get(ACHAIN), _post([], sent),
+                                      http_get_receipt=_rcpt([fin], seen))
+    assert out2 == "claimed-async:finalized" and len(sent) == 1                    # chỉ hỏi, không POST lại
+    assert seen == [("https://faucet.flop.network/v1/testnet/agent-claims/status", "rcpt-SECRET")]
+    assert "receipt" not in rec2 and rec2["nonce"] is None and rec2["claims"][-1]["tx"] == "0xfeed"
+    assert "rcpt-SECRET" not in (alert2 or "") and rec2["next_ts"] == int(NOW + 300) + fac.DAY + 120
+
+
+def test_async_still_pending_waits_for_retry_after():
+    rec = {"nonce": str(int(NOW * 1000) - 60000), "receipt": "r"}
+    rec2, out, _ = fac.run_step(rec, KEY, ADDR, NOW, _get(ACHAIN), _post([], []),
+                                http_get_receipt=_rcpt([(202, {"status": "pending"}, {"Retry-After": "120"})], []))
+    assert out.startswith("async-pending") and rec2["receipt"] == "r" and rec2["next_ts"] == int(NOW) + 120
+
+
+def test_async_transfer_failed_signs_a_higher_nonce_later():
+    rec = {"nonce": str(int(NOW * 1000) - 60000), "receipt": "r"}
+    rec2, out, _ = fac.run_step(rec, KEY, ADDR, NOW, _get(ACHAIN), _post([], []),
+                                http_get_receipt=_rcpt([(502, {"status": "transfer_failed"}, None)], []))
+    assert out == "refused:502:transfer_failed" and rec2["nonce"] is None and "receipt" not in rec2
+    assert rec2["next_ts"] == int(NOW) + fac.REFUSE_WAIT_BY_REASON["transfer_failed"]
+
+
+def test_expired_receipt_resends_the_same_nonce():
+    sent = []
+    rec = {"nonce": str(int(NOW * 1000) - 5000), "receipt": "old"}
+    ok = (200, {"success": True, "amount": 10, "txHash": "0x1"}, None)
+    rec2, out, _ = fac.run_step(rec, KEY, ADDR, NOW, _get(ACHAIN), _post([ok], sent),
+                                http_get_receipt=_rcpt([(404, {}, None)], []))
+    assert out == "claimed" and sent[0][1]["nonce"] == rec["nonce"] and "receipt" not in rec2
+
+
+def test_no_async_without_chain_flag_or_receipt_reader():
+    sent = []
+    ok = (200, {"success": True, "amount": 10, "txHash": "0x1"}, None)
+    fac.run_step({}, KEY, ADDR, NOW, _get(CHAIN), _post([ok], sent), http_get_receipt=_rcpt([], []))
+    fac.run_step({}, KEY, ADDR, NOW, _get(ACHAIN), _post([ok], sent))
+    assert all("async" not in body for _, body in sent)

@@ -3771,6 +3771,16 @@ def _claim_http_get(url):
         return r.status_code, None
 
 
+def _claim_http_get_receipt(url, receipt):
+    """GET trạng thái làn async của faucet; biên nhận ở header Authorization (không ở URL, không in ra log)."""
+    r = requests.get(url, headers={"User-Agent": UA, "Authorization": f"Bearer {receipt}"}, timeout=15)
+    try:
+        data = r.json() if r.content else None
+    except ValueError:
+        data = None
+    return r.status_code, data, dict(r.headers)
+
+
 def _claim_http_post(url, body):
     r = requests.post(url, json=body, headers={"User-Agent": UA, "Content-Type": "application/json"}, timeout=30)
     try:
@@ -3805,7 +3815,8 @@ def testnet_claim_step(state: dict, private_key, now: float = None) -> str:
             return "no-wallet"
         addr = flop_gateway.wallet_address(wk)
         rec, outcome, alert = fac.run_step(state.get(fac.KEY), wk, addr, time.time() if now is None else now,
-                                           _claim_http_get, _claim_http_post, grants_fn=_claim_wallet_txs)
+                                           _claim_http_get, _claim_http_post, grants_fn=_claim_wallet_txs,
+                                           http_get_receipt=_claim_http_get_receipt)
         if outcome == "wait":
             return outcome
         print(f"[claim] faucet testnet: {outcome}")
