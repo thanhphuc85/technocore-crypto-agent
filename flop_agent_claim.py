@@ -9,7 +9,7 @@ Theo hướng dẫn CHÍNH THỨC (flop.network/llms.txt, mục "Get Testnet FLO
   4. POST <faucet><claimPath> JSON {"address", "nonce", "signature": "0x<hex>"} (+ "async": true khi /chain báo
      asyncClaims; 202 + biên nhận -> hỏi <claimPath>/status, mỗi lượt một lần, tới included/finalized/transfer_failed).
 Gửi lại CÙNG nonce trả cùng giao dịch, không bao giờ trả hai lần -> nonce chỉ đổi khi yêu cầu trước
-đã có kết quả cuối (cấp / từ chối / `faucet_busy`). 10 FLOP mỗi ví mỗi 24 giờ; lần sau cần đã chi on-chain lần trước.
+đã có kết quả cuối (cấp / từ chối / `faucet_busy`). Nạp lại (11/12) = 2 x FLOP đã chi cho kênh từ lần nhận trước, tối thiểu 10, trần 1000 / 24 giờ, không còn chờ 24 giờ; cần đã chi >= 0.425 FLOP cho miner.
 
 Ví = khoá ed25519 (DID). Ký thô trước; faucet báo sai chữ ký thì thử MỘT lần bản bọc `<Bytes>..</Bytes>`
 (kiểu signRaw của polkadot-js, network#1255) với nonce mới; cả hai sai -> dừng 7 ngày và báo, không gõ lặp.
@@ -43,7 +43,12 @@ BUSY_RETRY = 300
 # Từ chối không kèm giờ chờ, theo lý do (mặc định REFUSE_MIN): `transfer_failed` "is final and unpaid: sign a higher
 # nonce" -> 15 phút; `agent_spend_missing` (lần nhận trước chưa chi cho miner) -> 2 giờ: agent thường chi ngay sau khi
 # mở được kênh, 6 giờ làm trễ cả lượt nhận; vẫn tối đa ~12 lần/ngày nếu agent kẹt.
-REFUSE_WAIT_BY_REASON = {"transfer_failed": 900, "agent_spend_missing": 2 * 3600}
+REFUSE_WAIT_BY_REASON = {"transfer_failed": 900, "agent_spend_missing": 1800}
+# LUẬT NẠP LẠI MỚI (faucet.flop.network, 11/12): "Refills scale at 2x finalized gross compute-channel spend, with a
+# 10 FLOP minimum and a 1000 FLOP per-account rolling 24h cap [...] Qualifying refills have no address cooldown." ->
+# không còn chờ 24 giờ: sau mỗi lần nhận, xin lại sau REFILL_RETRY; chưa chi đủ 0.425 FLOP từ lần nhận trước thì faucet
+# trả `agent_spend_missing` (chờ 30 phút). Faucet tự quyết có cấp hay không nên không thành xin dồn dập.
+REFILL_RETRY = 1800
 NETWORK_RETRY = 900                # lỗi mạng / 5xx -> 15 phút, GIỮ nonce (gửi lại an toàn)
 CLOSED_RETRY = 1800                # faucet đóng / hết tiền -> 30 phút
 MAX_AMOUNT = 1000.0                # làn agent cấp 10; số lớn hơn mức này là đơn vị sai -> không tin
@@ -215,9 +220,9 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
                 rec["last_ok_ts"] = g["ts"]
                 rec.setdefault("claims", []).append({"ts": g["ts"], "amount": g["amount"], "tx": g["tx"],
                                                      "tier": "onchain"})
-                return done("claimed-onchain", retry=max(60, g["ts"] + DAY + 120 - now_i),
+                return done("claimed-onchain", retry=REFILL_RETRY,
                             alert=(f"✅ Faucet testnet: phản hồi lỗi nhưng {g['amount']:g} FLOP đã vào ví "
-                                   f"{address[:8]}…{address[-4:]} (tx {g['tx'][:18]}…) — ghi nhận, xin lại sau 24 giờ."))
+                                   f"{address[:8]}…{address[-4:]} (tx {g['tx'][:18]}…) — ghi nhận."))
         if born is not None and now_i - born > NONCE_MAX_AGE:
             rec["nonce"] = None                        # quá lâu không có kết quả cuối: nonce mới (faucet chặn trả 2 lần)
             rec.pop("receipt", None)
@@ -251,7 +256,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         shown = f"{amt:g}" if amt is not None and amt <= MAX_AMOUNT else "?"
         return done(how, alert=(f"✅ Faucet testnet: nhận {shown} FLOP vào ví {address[:8]}…{address[-4:]} "
                                 f"(tx {tx[:18]}…). Agent sẽ mở kênh khi phí mạng thấp."),
-                    retry=DAY + 120)
+                    retry=REFILL_RETRY)
 
     use_async = chain.get("asyncClaims") is True and http_get_receipt is not None
     status_url = f"{base}{path.rstrip('/')}/status"
@@ -336,9 +341,9 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
             rec.pop("queued", None)
             rec["last_ok_ts"] = now_i
             rec.setdefault("claims", []).append({"ts": now_i, "amount": None, "tx": "", "tier": "queued"})
-            return done("claimed-queued", retry=DAY + 120,
+            return done("claimed-queued", retry=REFILL_RETRY,
                         alert=f"✅ Faucet testnet: yêu cầu của ví {address[:8]}…{address[-4:]} đã vào hàng cấp "
-                              "(grant_pending) — coi là đã nhận, xin lại sau 24 giờ.")
+                              "(grant_pending) — coi là đã nhận.")
         first = rec.get("refused_reason") != reason
         rec["refused_reason"] = reason
         msg = str(body.get("error") or "")[:160]
