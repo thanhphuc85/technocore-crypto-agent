@@ -410,6 +410,10 @@ jobs:
           FLOP_DIRECT_MAX_PER_RUN: ${{ vars.FLOP_DIRECT_MAX_PER_RUN }}
           FLOP_DIRECT_PARALLEL: ${{ vars.FLOP_DIRECT_PARALLEL }}
           FLOP_DIRECT_TOKENS_PROBE_MAX: ${{ vars.FLOP_DIRECT_TOKENS_PROBE_MAX }}
+          # Tự tìm miner còn chỗ từ thư mục công khai (core): on/off, số miner thêm mỗi lượt (mặc định 15), URL thư mục.
+          FLOP_DIRECT_DISCOVER: ${{ vars.FLOP_DIRECT_DISCOVER }}
+          FLOP_DIRECT_DISCOVER_MAX: ${{ vars.FLOP_DIRECT_DISCOVER_MAX }}
+          FLOP_DIRECT_DISCOVER_URL: ${{ vars.FLOP_DIRECT_DISCOVER_URL }}
           # Kênh CLI báo đã settle mà explorer chưa ghi nhận: quá ngần này thì ngừng mở thêm (mặc định 20).
           FLOP_DIRECT_MAX_PENDING: ${{ vars.FLOP_DIRECT_MAX_PENDING }}
           FLOP_DIRECT_MODEL: ${{ vars.FLOP_DIRECT_MODEL }}
