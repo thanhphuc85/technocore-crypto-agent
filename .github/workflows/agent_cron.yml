@@ -409,6 +409,7 @@ jobs:
           # Phiên tối đa mỗi lượt (mặc định 4; còn bị ngân sách thời gian của lượt chặn).
           FLOP_DIRECT_MAX_PER_RUN: ${{ vars.FLOP_DIRECT_MAX_PER_RUN }}
           FLOP_DIRECT_PARALLEL: ${{ vars.FLOP_DIRECT_PARALLEL }}
+          FLOP_DIRECT_TOKENS_PROBE_MAX: ${{ vars.FLOP_DIRECT_TOKENS_PROBE_MAX }}
           # Kênh CLI báo đã settle mà explorer chưa ghi nhận: quá ngần này thì ngừng mở thêm (mặc định 20).
           FLOP_DIRECT_MAX_PENDING: ${{ vars.FLOP_DIRECT_MAX_PENDING }}
           FLOP_DIRECT_MODEL: ${{ vars.FLOP_DIRECT_MODEL }}
