@@ -49,11 +49,11 @@ def test_claim_signs_exact_official_message_and_schedules_next_day():
     assert set(body) == {"address", "nonce", "signature"} and body["address"] == ADDR
     assert body["nonce"] == str(int(NOW * 1000))
     _verify(body["signature"], f"flop-faucet-agent/v1|{GEN}|{ADDR}|{body['nonce']}".encode())
-    assert rec["nonce"] is None and rec["next_ts"] >= NOW + 86400 and rec["claims"][-1]["tx"] == "0xabc"
+    assert rec["nonce"] is None and rec["next_ts"] == int(NOW) + fac.REFILL_RETRY and rec["claims"][-1]["tx"] == "0xabc"
     assert rec["at"] == int(NOW)
-    # Lượt kế tiếp trong ngày: không gọi mạng.
+    # Lượt kế tiếp TRƯỚC giờ hẹn (luật nạp lại 11/12: hẹn REFILL_RETRY, không còn 24 giờ): không gọi mạng.
     calls = []
-    rec2, out2, _ = fac.run_step(rec, KEY, ADDR, NOW + 3600, _get(calls=calls), _post([], []))
+    rec2, out2, _ = fac.run_step(rec, KEY, ADDR, NOW + fac.REFILL_RETRY - 60, _get(calls=calls), _post([], []))
     assert out2 == "wait" and calls == []
 
 
@@ -109,7 +109,7 @@ def test_faucet_busy_after_grant_pending_keeps_the_reserved_nonce():
 
 
 def test_spend_missing_and_transfer_failed_retry_sooner_than_six_hours():
-    for reason, wait in (("agent_spend_missing", 7200), ("transfer_failed", 900)):
+    for reason, wait in (("agent_spend_missing", 1800), ("transfer_failed", 900)):
         rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([(403, {"reason": reason}, None)], []))
         assert out == f"refused:403:{reason}" and rec["nonce"] is None and rec["next_ts"] == int(NOW) + wait
 
@@ -219,7 +219,7 @@ def test_502_but_paid_on_chain_is_recorded_and_waits_a_day():
                                      grants_fn=lambda a: [_batch(paid_at)])
     assert out2 == "claimed-onchain" and "10 FLOP" in alert and calls == []
     assert rec2["nonce"] is None and rec2["last_ok_ts"] == int(paid_at)
-    assert rec2["next_ts"] == int(paid_at) + fac.DAY + 120 and rec2["claims"][-1]["tx"] == "0xfeed"
+    assert rec2["next_ts"] == int(NOW + 1000) + fac.REFILL_RETRY and rec2["claims"][-1]["tx"] == "0xfeed"
     rec3, out3, _ = fac.run_step(rec2, KEY, ADDR, NOW + 2000, _get(), _post([], []),
                                  grants_fn=lambda a: [_batch(paid_at)])
     assert out3 == "wait"
@@ -268,7 +268,7 @@ def test_grant_pending_then_429_on_the_same_nonce_counts_as_claimed():
     nonce = rec["nonce"]
     rec2, out2, alert = fac.run_step(rec, KEY, ADDR, NOW + 600, _get(), _post([(429, {}, None)], sent))
     assert out2 == "claimed-queued" and sent[1][1]["nonce"] == nonce and rec2["last_ok_ts"] == int(NOW + 600)
-    assert rec2["next_ts"] == int(NOW + 600) + fac.DAY + 120 and "grant_pending" in alert
+    assert rec2["next_ts"] == int(NOW + 600) + fac.REFILL_RETRY and "grant_pending" in alert
 
 
 def test_429_on_a_fresh_nonce_is_still_a_refusal():
@@ -305,7 +305,7 @@ def test_async_post_keeps_receipt_then_next_run_polls_once_and_claims():
     assert out2 == "claimed-async:finalized" and len(sent) == 1                    # chỉ hỏi, không POST lại
     assert seen == [("https://faucet.flop.network/v1/testnet/agent-claims/status", "rcpt-SECRET")]
     assert "receipt" not in rec2 and rec2["nonce"] is None and rec2["claims"][-1]["tx"] == "0xfeed"
-    assert "rcpt-SECRET" not in (alert2 or "") and rec2["next_ts"] == int(NOW + 300) + fac.DAY + 120
+    assert "rcpt-SECRET" not in (alert2 or "") and rec2["next_ts"] == int(NOW + 300) + fac.REFILL_RETRY
 
 
 def test_async_still_pending_waits_for_retry_after():
