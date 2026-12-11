@@ -92,7 +92,7 @@ DEFAULT_PACE_WINDOW_H = 20
 DEFAULT_PACE_JITTER_PCT = 20
 DEFAULT_TIMEOUT_SEC = 600          # CLI tự chờ hạn on-chain rồi thu hồi khi miner không xác nhận
 # Thời hạn kênh (giây = block) truyền cho CLI qua --max-duration. Đường force (không có offer) luôn truyền — CLI 0.10.x mặc
-# định 1200 s, dài hơn ngân sách bước direct (FLOP_DIRECT_RUN_BUDGET_SEC <= 1080) nên CLI sẽ bị giết trước hạn kênh. Testnet
+# định 1200 s, dài hơn ngân sách bước direct (FLOP_DIRECT_RUN_BUDGET_SEC mặc định 1020) nên CLI sẽ bị giết trước hạn kênh. Testnet
 # 26/11: ack -> settle mất 116-189 block, kênh 120 block hỏng hết (flop-labs/network#1338) -> 600 còn dư ~3 lần.
 DEFAULT_FORCE_MAX_DURATION_SEC = 600
 MIN_MAX_DURATION_SEC = 300
