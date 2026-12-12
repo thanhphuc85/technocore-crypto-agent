@@ -357,3 +357,99 @@ def test_faucet_queue_busy_without_edge_flag_still_signs_a_higher_nonce():
     busy = (503, {"reason": "faucet_busy", "queue": "full"}, None)
     rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([busy], sent))
     assert out == "busy-new-nonce:503" and rec["nonce"] is None
+
+
+# --- Đợt gửi khi bận (FLOP_FAUCET_BUSY_TRIES > 1): giống máy nhà ---
+
+def test_busy_tries_env_default_and_clamp(monkeypatch):
+    monkeypatch.delenv("FLOP_FAUCET_BUSY_TRIES", raising=False)
+    assert fac.busy_tries() == 1
+    for raw, want in (("15", 15), ("99", fac.BUSY_TRIES_MAX), ("0", 1), ("-3", 1), ("abc", 1), ("", 1)):
+        monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", raw)
+        assert fac.busy_tries() == want
+
+
+def test_single_try_default_unchanged(monkeypatch):
+    monkeypatch.delenv("FLOP_FAUCET_BUSY_TRIES", raising=False)
+    sent, slept = [], []
+    busy = (503, {"reason": "faucet_busy", "queue": "busy"}, None)
+    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([busy], sent), sleep=slept.append, log=lambda m: None)
+    assert out == "busy-edge-keep-nonce:503" and len(sent) == 1 and slept == []
+    assert rec["next_ts"] == int(NOW) + fac.BUSY_RETRY
+
+
+def test_burst_edge_busy_resends_same_request_then_rests(monkeypatch):
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "15")
+    sent, slept, logs = [], [], []
+    busy = (503, {"reason": "faucet_busy", "queue": "busy"}, None)
+    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([busy] * 15, sent),
+                               sleep=slept.append, log=logs.append)
+    assert out == "busy-edge-keep-nonce:503" and len(sent) == 15
+    assert slept == [fac.BUSY_PAUSE_SEC] * 14 and len(logs) == 14 and "[14/15]" in logs[-1]
+    assert len({b["nonce"] for _, b in sent}) == 1 and len({b["signature"] for _, b in sent}) == 1
+    assert rec["nonce"] == sent[0][1]["nonce"] and rec["next_ts"] == int(NOW) + fac.BUSY_BURST_WAIT
+
+
+def test_burst_stops_at_grant(monkeypatch):
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "15")
+    sent, slept = [], []
+    busy = (503, {"reason": "faucet_busy", "queue": "busy"}, None)
+    ok = (200, {"success": True, "amount": 358, "txHash": "0xfeed"}, None)
+    rec, out, alert = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([busy, busy, ok], sent),
+                                   sleep=slept.append, log=lambda m: None)
+    assert out == "claimed" and len(sent) == 3 and len(slept) == 2 and "358" in alert
+    assert rec["nonce"] is None and rec["next_ts"] == int(NOW) + fac.REFILL_RETRY
+
+
+def test_burst_async_accept_stops_and_keeps_receipt(monkeypatch):
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "15")
+    sent = []
+    busy = (503, {"reason": "faucet_busy", "queue": "busy"}, None)
+    acc = (202, {"status": "pending", "receipt": "r1"}, {"Retry-After": "30"})
+    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(chain={**CHAIN, "asyncClaims": True}), _post([busy, acc], sent),
+                               http_get_receipt=lambda u, r: (202, {}, {}), sleep=lambda s: None, log=lambda m: None)
+    assert out == "async-accepted" and rec["receipt"] == "r1" and len(sent) == 2
+    assert sent[0][1]["nonce"] == sent[1][1]["nonce"] and sent[1][1]["async"] is True
+
+
+def test_burst_final_busy_signs_higher_nonce_within_burst(monkeypatch):
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "3")
+    sent = []
+    busy = (503, {"reason": "faucet_busy", "queue": "full"}, None)
+    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([busy] * 3, sent), sleep=lambda s: None,
+                               log=lambda m: None)
+    ns = [int(b["nonce"]) for _, b in sent]
+    assert out == "busy-new-nonce:503" and ns == sorted(set(ns)) and len(ns) == 3
+    assert rec["nonce"] is None and rec["next_ts"] == int(NOW) + fac.BUSY_BURST_WAIT
+
+
+def test_burst_final_refusal_stops_immediately(monkeypatch):
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "15")
+    sent, slept = [], []
+    busy = (503, {"reason": "faucet_busy", "queue": "busy"}, None)
+    edge429 = (429, None, None)                         # trang chặn của Cloudflare (không phải JSON)
+    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([busy, edge429], sent),
+                               sleep=slept.append, log=lambda m: None)
+    assert out == "refused:429:" and len(sent) == 2 and len(slept) == 1 and rec["next_ts"] == int(NOW) + 3600
+
+
+def test_burst_network_errors_keep_nonce(monkeypatch):
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "2")
+    sent = []
+
+    def boom(url, body):
+        sent.append(body)
+        raise ConnectionError("x")
+    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), boom, sleep=lambda s: None, log=lambda m: None)
+    assert out == "error-post:ConnectionError" and len(sent) == 2 and sent[0]["nonce"] == sent[1]["nonce"]
+    assert rec["nonce"] == sent[0]["nonce"] and rec["next_ts"] == int(NOW) + fac.BUSY_BURST_WAIT
+
+
+def test_burst_wrapped_signature_retry_not_counted(monkeypatch):
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "2")
+    sent = []
+    bad = (401, {"reason": "claim_signature_invalid"}, None)
+    busy = (503, {"reason": "faucet_busy", "queue": "busy"}, None)
+    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([bad, busy, busy], sent), sleep=lambda s: None,
+                               log=lambda m: None)
+    assert out == "busy-edge-keep-nonce:503" and len(sent) == 3
