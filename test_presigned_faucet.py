@@ -1,5 +1,5 @@
 """tools/presign_faucet.py + tools/send_presigned_claim.py: ký sẵn không lưu seed; gửi đúng giờ, giữ nonce khi faucet
-bận, thử lại mỗi 20 giây có giới hạn, không gõ lặp khi bị từ chối, bỏ qua khi ví đã nhận trong 24 giờ."""
+bận, thử lại mỗi 20 giây có giới hạn, không gõ lặp khi bị từ chối, nạp lại khi đã chi đủ từ lần nhận trước (không chờ 24 giờ)."""
 import importlib.util
 import json
 from pathlib import Path
@@ -92,7 +92,7 @@ def test_sends_latest_due_slot_and_waits_a_day():
     ok = (200, {"success": True, "txHash": "0xabc"})
     out = sp.run(_doc(), st, now, get=_get, post=_post([ok], sent), txs_fn=lambda a: [])
     assert out.startswith("claimed") and sent[0]["nonce"] == str((DAY0 + 19 * 3600 + 5 * 60) * 1000)
-    assert sent[0]["address"] == ADDR and st["next_ts"] == int(now) + fac.DAY + 120 and "pending" not in st
+    assert sent[0]["address"] == ADDR and st["next_ts"] == int(now) + sp.REFILL_RETRY and "pending" not in st
 
 
 def test_unknown_5xx_retries_every_20s_bounded_then_keeps_the_same_nonce():
@@ -142,7 +142,7 @@ def test_wallet_level_refusal_after_busy_keeps_its_own_wait():
     now = DAY0 + 20 * 3600
     post = _post([(503, {"reason": "faucet_busy"}), (403, {"reason": "agent_spend_missing"})], sent)
     sp.run(_doc(), st, now, get=_get, post=post, txs_fn=lambda a: [], sleep=lambda s: None, log=lambda m: None)
-    assert st["next_ts"] == now + 7200
+    assert st["next_ts"] == now + sp.REFUSE_WAIT_BY_REASON["agent_spend_missing"]
 
 
 def test_never_sends_a_nonce_lower_than_one_already_used():
@@ -153,7 +153,7 @@ def test_never_sends_a_nonce_lower_than_one_already_used():
 
 
 def test_transfer_failed_and_spend_missing_retry_sooner_than_six_hours():
-    for reason, wait in (("transfer_failed", 3600), ("agent_spend_missing", 7200)):
+    for reason, wait in (("transfer_failed", 3600), ("agent_spend_missing", 1800)):
         sent, st = [], {}
         now = DAY0 + 20 * 3600
         out = sp.run(_doc(), st, now, get=_get, txs_fn=lambda a: [], post=_post([(400, {"reason": reason})], sent))
@@ -179,8 +179,46 @@ def test_recent_grant_on_chain_skips_the_faucet():
              "params": [[{"section": "balances", "method": "transferKeepAlive",
                           "args": {"dest": {"Id": ADDR}, "value": "10,000,000,000,000,000,000"}}]]}
     st = {}
-    out = sp.run(_doc(), st, DAY0 + 20 * 3600, get=lambda u: calls.append(u), post=None, txs_fn=lambda a: [grant])
-    assert out == "already-granted" and calls == [] and st["next_ts"] == DAY0 + 19 * 3600 + fac.DAY + 120
+    since = []
+    out = sp.run(_doc(), st, DAY0 + 20 * 3600, get=lambda u: calls.append(u), post=None, txs_fn=lambda a: [grant],
+                 spend_fn=lambda a, t: since.append(t) or 0.2)
+    assert out == "wait-spend:0.200" and calls == [] and st["next_ts"] == DAY0 + 20 * 3600 + sp.SPEND_WAIT
+    assert since == [DAY0 + 19 * 3600] and st["last_ok_ts"] == DAY0 + 19 * 3600
+
+
+def test_refill_is_claimed_within_24h_once_the_last_grant_was_spent():
+    # Luật 11/12: "Qualifying refills have no address cooldown" — chi đủ 0.425 FLOP từ lần nhận trước là xin lại ngay.
+    grant = {"hash": "0xg", "method": "batchAll", "section": "utility", "sender": "5CcDr5BcVWGqdyk7EK3S43PPd4E1yTFHPMGjtjqvRLttgXtw",
+             "success": True, "timestamp": str((DAY0 + 19 * 3600) * 1000),
+             "params": [[{"section": "balances", "method": "transferKeepAlive",
+                          "args": {"dest": {"Id": ADDR}, "value": "10,000,000,000,000,000,000"}}]]}
+    sent, st = [], {}
+    now = DAY0 + 20 * 3600 + 10 * 60
+    out = sp.run(_doc(), st, now, get=_get, post=_post([(200, {"success": True, "txHash": "0x2"})], sent),
+                 txs_fn=lambda a: [grant], spend_fn=lambda a, t: 15.29)
+    assert out.startswith("claimed") and len(sent) == 1 and st["next_ts"] == int(now) + sp.REFILL_RETRY
+
+
+def test_unreadable_explorer_still_claims_and_lets_the_faucet_decide():
+    sent, st = [], {"last_ok_ts": DAY0 + 19 * 3600}
+    now = DAY0 + 20 * 3600 + 10 * 60
+    sp.run(_doc(), st, now, get=_get, post=_post([(200, {"success": True, "txHash": "0x3"})], sent),
+           txs_fn=lambda a: None, spend_fn=lambda a, t: None)
+    assert len(sent) == 1
+
+
+def test_paid_since_sums_paid_channels_settled_after_the_grant(monkeypatch):
+    rows = [{"paymentStatus": "PAID", "updatedAt": (DAY0 + 100) * 1000, "escrow": str(18 * 10**18)},
+            {"paymentStatus": "PAID", "updatedAt": (DAY0 - 100) * 1000, "escrow": str(5 * 10**18)},
+            {"paymentStatus": "REFUNDED", "updatedAt": (DAY0 + 200) * 1000, "escrow": str(5 * 10**18)},
+            {"paymentStatus": "PAID", "updatedAt": (DAY0 + 300) * 1000, "minerPaid": str(10**18)}]
+
+    class R:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"data": rows}
+    monkeypatch.setattr(sp.requests, "get", lambda *a, **k: R())
+    assert abs(sp.paid_since(ADDR, DAY0) - (18 * 0.85 + 1.0)) < 1e-9
 
 
 def test_closed_faucet_or_no_due_slot_waits_without_posting():
@@ -230,7 +268,7 @@ def test_grant_pending_then_429_counts_as_granted(monkeypatch):
     out = sp.run(_doc(), st, now, get=_get, sleep=lambda s: None, txs_fn=lambda a: [],
                  post=_post([(503, {"reason": "grant_pending"}), (429, {})], sent))
     assert out == "granted-queued:429" and len(sent) == 2 and sent[0]["nonce"] == sent[1]["nonce"]
-    assert st["last_ok_ts"] == now and st["next_ts"] == now + fac.DAY + 120 and "pending" not in st
+    assert st["last_ok_ts"] == now and st["next_ts"] == now + sp.REFILL_RETRY and "pending" not in st
 
 
 def test_plain_429_without_a_queued_grant_is_still_a_refusal(monkeypatch):
@@ -307,7 +345,7 @@ def test_async_lane_sends_async_true_then_polls_the_receipt_until_finalized():
     assert seen[0] == ("https://faucet.flop.network/v1/testnet/agent-claims/status", "rcpt-SECRET")
     assert "rcpt-SECRET" not in seen[0][0] and not any("rcpt-SECRET" in m for m in logs)   # không vào URL / log
     assert "receipt" not in st and "pending" not in st and st["last_tx"] == "0xfeed"
-    assert st["next_ts"] == int(now + sum(naps)) + fac.DAY + 120 and all(n >= sp.POLL_MIN_SEC for n in naps)
+    assert st["next_ts"] == int(now + sum(naps)) + sp.REFILL_RETRY and all(n >= sp.POLL_MIN_SEC for n in naps)
 
 
 def test_sync_faucet_does_not_send_async():

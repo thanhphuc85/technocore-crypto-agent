@@ -1,14 +1,17 @@
 """Gửi MỘT yêu cầu xin faucet testnet đã ký sẵn (tools/presign_faucet.py) khi tới giờ — chạy theo lịch trên máy nhà.
 
 Không cần seed. Mỗi lần chạy (Task Scheduler mỗi 30 phút):
-1. Chưa tới `next_ts` (24 giờ sau lần nhận gần nhất, hoặc giờ faucet hẹn) -> thoát ngay, KHÔNG gọi faucet.
-2. Ví đã nhận faucet trong 24 giờ qua (xem giao dịch ví trên explorer, kể cả nhận thủ công / agent nhận) -> hẹn
-   24 giờ sau khoản đó, thoát.
+1. Chưa tới `next_ts` (giờ hẹn: REFILL_RETRY sau lần nhận, hoặc giờ faucet hẹn) -> thoát ngay, KHÔNG gọi faucet.
+2. LUẬT MỚI (faucet.flop.network, 11/12): "Qualifying refills have no address cooldown" — nạp lại cần >= 0.425 FLOP
+   minerPaid đã chốt SAU lần nhận trước, nhận 2x số đã chi (tối thiểu 10, trần 1000 / 24 giờ cuộn). Ví đã nhận trong 24
+   giờ qua (giao dịch ví trên explorer, kể cả agent nhận) -> chỉ đọc explorer xem đã chi đủ chưa; chưa đủ -> hẹn
+   SPEND_WAIT, KHÔNG gọi faucet (không tiêu khung chữ ký, không bị từ chối). Không đọc được explorer -> vẫn xin
+   (faucet tự quyết).
 3. Faucet phải báo đúng testnet + genesis và đang mở (/chain, /limits); không thì hẹn 30 phút.
 4. Gửi chữ ký: nonce đang dở (lần trước lỗi tạm thời) dùng LẠI — faucet hứa cùng nonce không trả hai lần; không có thì
    lấy khung đã tới giờ gần nhất chưa dùng, nonce CAO HƠN mọi nonce đã dùng. Faucet bận / 5xx -> thử lại mỗi 20 giây,
    tối đa 15 lần (~5 phút), giữ nonce; vẫn bận -> nghỉ ~20 phút rồi đợt sau. Kết quả cuối: cấp -> hẹn 24 giờ; từ chối
-   -> bỏ nonce đó, hẹn đúng giờ faucet báo (không báo: 1 giờ với `transfer_failed`, 2 giờ với `agent_spend_missing`,
+   -> bỏ nonce đó, hẹn đúng giờ faucet báo (không báo: 1 giờ với `transfer_failed`, 30 phút với `agent_spend_missing`,
    429 -> 1 giờ, nonce từng bị bận -> ~20 phút rồi dùng khung kế tiếp, còn lại 6 giờ).
    Không bao giờ gõ lặp khi bị từ chối (hướng dẫn chính thức: "Never retry a refusal in a loop").
 5. Làn bất đồng bộ (faucet /chain báo `asyncClaims: true`, từ 10/12): gửi kèm "async": true; faucet trả 202 + biên
@@ -61,9 +64,9 @@ EDGE_MARGIN_SEC = 60
 # nhận được bằng CÙNG nonce). Hướng dẫn chính thức (llms.txt 08/12) nói faucet_busy có thể "record its nonce as
 # failed" -> nếu gửi lại nonce đó bị từ chối hẳn (4xx không kèm giờ chờ) thì KHÔNG nghỉ 6 giờ: nghỉ BUSY_WAIT rồi
 # dùng khung kế tiếp (nonce cao hơn). "`transfer_failed` is final and unpaid: sign a higher nonce" -> 1 giờ.
-# `agent_spend_missing` (lần nhận trước chưa chi cho miner): agent thường chi ngay sau khi nhận -> 2 giờ, tối đa ~12
-# lần/ngày nếu agent kẹt, thay vì 6 giờ.
-REFUSE_WAIT_BY_REASON = {"transfer_failed": 3600, "agent_spend_missing": 2 * 3600}
+# `agent_spend_missing` (lần nhận trước chưa chi cho miner): agent thường chi ngay sau khi nhận -> 30 phút;
+# hiếm gặp vì đã kiểm chi trên explorer trước khi xin (paid_since).
+REFUSE_WAIT_BY_REASON = {"transfer_failed": 3600, "agent_spend_missing": 1800}
 # LÀN BẤT ĐỒNG BỘ (llms.txt "Get Testnet FLOP", 10/12): /chain báo `asyncClaims: true` -> gửi kèm "async": true. Faucet
 # trả 202 {status: "pending", receipt, Retry-After} = đã giữ chỗ trong sổ; chờ Retry-After rồi hỏi
 # GET <claimPath>/status với "Authorization: Bearer <receipt>" tới khi 200 (included / finalized) hoặc 502
@@ -73,6 +76,11 @@ POLL_MAX_SEC = 60                  # Retry-After lớn hơn thì lượt này d�
 POLL_TRIES = 8                     # tối đa số lần hỏi trong một lượt (~1–8 phút), còn chờ thì lượt sau hỏi tiếp
 POLL_ERROR_WAIT = 300              # hỏi trạng thái lỗi mạng / 5xx khác: giữ biên nhận, thử lại sau chừng này
 DONE_STATES = ("included", "finalized")
+# Nạp lại không còn chờ 24 giờ (xem docstring). Sau khi nhận: hẹn REFILL_RETRY rồi kiểm chi; chi chưa đủ -> SPEND_WAIT.
+REFILL_RETRY = 1800
+SPEND_WAIT = 900
+REFILL_MIN_SPEND = 0.425           # minerPaid (85% escrow của kênh PAID) tối thiểu từ lần nhận trước
+PAID_SHARE = 0.85                  # explorer danh sách kênh không kèm minerPaid -> ước 85% escrow
 
 
 def http_get_receipt(url: str, receipt: str):
@@ -90,7 +98,7 @@ def _granted(state: dict, nonce: str, now: float, tx: str) -> None:
     for k in ("pending", "busy_nonce", "receipt"):
         state.pop(k, None)
     state["last_ok_ts"] = int(now)
-    state["next_ts"] = int(now) + fac.DAY + 120
+    state["next_ts"] = int(now) + REFILL_RETRY
     state["last_tx"] = str(tx or "")[:80]
 
 
@@ -155,6 +163,36 @@ def wallet_txs(address: str):
     return None                                      # không đọc được: không kết luận gì
 
 
+def paid_since(address: str, since_ts: float):
+    """minerPaid (FLOP) của các kênh PAID của ví settle SAU `since_ts`, đọc explorer. None = không đọc được."""
+    for i in range(3):
+        try:
+            r = requests.get(f"{EXPLORER}/api/compute-channels", params={"agent": address, "limit": "50"},
+                             headers={"User-Agent": UA}, timeout=20)
+            if r.status_code < 500:
+                r.raise_for_status()
+                d = r.json()
+                rows = d.get("data") if isinstance(d, dict) else d
+                if not isinstance(rows, list):
+                    return None
+                tot = 0.0
+                for x in rows:
+                    if not isinstance(x, dict) or x.get("paymentStatus") != "PAID":
+                        continue
+                    try:
+                        if int(x.get("updatedAt") or 0) // 1000 <= since_ts:
+                            continue
+                        paid = x.get("minerPaid")
+                        tot += int(paid) / 1e18 if paid else int(x.get("escrow") or 0) / 1e18 * PAID_SHARE
+                    except (TypeError, ValueError):
+                        continue
+                return tot
+        except (requests.RequestException, ValueError):
+            pass
+        time.sleep(2 * (i + 1))
+    return None
+
+
 def _load(path: Path, default):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -195,21 +233,27 @@ def pick(doc: dict, state: dict, now: float):
 
 
 def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs_fn=wallet_txs, sleep=time.sleep,
-        log=print, get_receipt=http_get_receipt) -> str:
+        log=print, get_receipt=http_get_receipt, spend_fn=paid_since) -> str:
     """Một lượt; sửa `state` tại chỗ; trả kết quả ngắn."""
     addr, gen = doc.get("address") or "", str(doc.get("genesis") or "").lower()
     if now < int(state.get("next_ts") or 0):
         return "wait"
     txs = txs_fn(addr)
+    last = int(state.get("last_ok_ts") or 0)
     if txs is not None:
         recent = [g for g in fac.incoming_grants(txs, addr) if now - g["ts"] < fac.DAY and fac.MIN_GRANT <= g["amount"] <= fac.MAX_AMOUNT]
         if recent:
-            last = max(g["ts"] for g in recent)
-            state["next_ts"] = last + fac.DAY + 120
-            state["last_ok_ts"] = max(int(state.get("last_ok_ts") or 0), last)
-            state.pop("pending", None)
-            state.pop("receipt", None)
-            return "already-granted"
+            got = max(g["ts"] for g in recent)
+            if got > last:                                 # khoản mới (kể cả làn agent nhận): lần xin dở không còn nghĩa
+                state.pop("pending", None)
+                state.pop("receipt", None)
+            last = max(last, got)
+            state["last_ok_ts"] = last
+    if last and now - last < fac.DAY and not state.get("pending"):
+        spent = spend_fn(addr, last)
+        if spent is not None and spent < REFILL_MIN_SPEND:
+            state["next_ts"] = now + SPEND_WAIT
+            return f"wait-spend:{spent:.3f}"               # chưa chi đủ từ lần nhận trước: chưa xin
     base = fac.base_url()
     try:
         cs, chain = get(f"{base}/chain")
@@ -292,10 +336,10 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         state.pop("pending", None)
         if queued and st in (409, 429):
             # Faucet đã NHẬN yêu cầu này (grant_pending: đang xếp hàng cấp) rồi chặn gửi lại: coi là ĐÃ NHẬN, xin lại sau
-            # 24 giờ. Testnet 30/11 07:04Z: grant_pending x3 rồi 429 -> 10 FLOP về ví 07:05Z, nhưng lịch coi là bị từ
+            # REFILL_RETRY (kiểm chi trước khi xin). Testnet 30/11 07:04Z: grant_pending x3 rồi 429 -> 10 FLOP về ví 07:05Z, nhưng lịch coi là bị từ
             # chối và sẽ xin lại (bị từ chối) mỗi giờ suốt 24 giờ.
             state["last_ok_ts"] = int(now)
-            state["next_ts"] = int(now) + fac.DAY + 120
+            state["next_ts"] = int(now) + REFILL_RETRY
             state["last_refusal"] = f"{st}:{reason} (sau grant_pending)"
             return f"granted-queued:{st}"
         dflt = REFUSE_WAIT_BY_REASON.get(reason) or (3600 if st == 429 else fac.REFUSE_MIN)
