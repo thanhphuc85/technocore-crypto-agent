@@ -453,6 +453,7 @@ jobs:
           # Phí mạng theo độ tắc: phí mở kênh ước tính > FEE_MAX (mặc định 0.3 FLOP; 0 = không chờ) thì chờ lượt sau,
           # tối đa FEE_WAIT_H giờ (mặc định 16) kể từ lúc ví có tiền; FEE_PER_MULT = FLOP phí mỗi đơn vị hệ số (0.011).
           FLOP_DIRECT_FEE_MAX: ${{ vars.FLOP_DIRECT_FEE_MAX }}
+          FLOP_DIRECT_MAX_FEE_MULT: ${{ vars.FLOP_DIRECT_MAX_FEE_MULT }}
           FLOP_DIRECT_FEE_WAIT_H: ${{ vars.FLOP_DIRECT_FEE_WAIT_H }}
           FLOP_DIRECT_FEE_PER_MULT: ${{ vars.FLOP_DIRECT_FEE_PER_MULT }}
           # Chừa phí HOÀN escrow khi kênh hỏng, bội số phí mở: trống/on = 2.1 (mặc định), off = không chừa (escrow lớn
