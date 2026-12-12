@@ -409,6 +409,8 @@ jobs:
           # Phiên tối đa mỗi lượt (mặc định 4; còn bị ngân sách thời gian của lượt chặn).
           FLOP_DIRECT_MAX_PER_RUN: ${{ vars.FLOP_DIRECT_MAX_PER_RUN }}
           FLOP_DIRECT_PARALLEL: ${{ vars.FLOP_DIRECT_PARALLEL }}
+          # Chia số dư đầu lượt thành N phần, mỗi phiên cọc tối đa 1/N (core private; mặc định 1 = dồn hết).
+          FLOP_DIRECT_SPLIT: ${{ vars.FLOP_DIRECT_SPLIT }}
           FLOP_DIRECT_TOKENS_PROBE_MAX: ${{ vars.FLOP_DIRECT_TOKENS_PROBE_MAX }}
           # Tự tìm miner còn chỗ từ thư mục công khai (core): on/off, số miner thêm mỗi lượt (mặc định 15), URL thư mục.
           FLOP_DIRECT_DISCOVER: ${{ vars.FLOP_DIRECT_DISCOVER }}
