@@ -399,3 +399,9 @@ def test_long_retry_after_defers_to_the_next_scheduled_run():
     out = sp.run(_doc(), st, now, get=_get_async, post=post, txs_fn=lambda a: [], sleep=lambda s: 1 / 0,
                  log=lambda m: None, get_receipt=None)
     assert out == "async-pending" and st["next_ts"] == now + 600 and st["receipt"] == "r"
+
+
+def test_busy_cadence_15_tries_30s_every_20min():
+    # chủ ví 13/12: đợt 15 lần cách 30 giây, mỗi 20 phút một đợt; đợt phải xong trước giờ đợt kế
+    assert (sp.TRIES, sp.PAUSE_SEC, sp.BUSY_WAIT) == (15, 30, 1200)
+    assert (sp.TRIES - 1) * sp.PAUSE_SEC < sp.BUSY_WAIT

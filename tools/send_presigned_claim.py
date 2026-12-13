@@ -43,14 +43,15 @@ from claim_faucet import UA, http_get, http_post  # noqa: E402
 DEFAULT_FILE = Path(os.environ.get("USERPROFILE") or Path.home()) / ".flop-faucet" / "faucet_presigned.json"
 EXPLORER = "https://testnet.flopscan.io"
 TRIES = 15
-PAUSE_SEC = 20
+PAUSE_SEC = 30                     # chủ ví chọn 13/12 tối: 15 lần cách 30 giây (~7 phút), đợt mỗi 20 phút
 CLOSED_WAIT = 1800
 TRANSIENT_WAIT = 900
-# Faucet vẫn bận sau một đợt TRIES x PAUSE_SEC (~5 phút): hẹn lại tính từ ĐẦU đợt -> nghỉ ~20 phút giữa các đợt.
+# Faucet vẫn bận sau một đợt TRIES x PAUSE_SEC (~7 phút): hẹn lại 20 phút tính từ ĐẦU đợt (chủ ví chọn 13/12 tối;
+# = 15 POST / 20 phút, mọi cửa sổ 18 phút <= 15 POST, dưới mức 22 POST / 18 phút từng bị chặn bên dưới).
 # KHÔNG rút ngắn: 02/12 thử 300 (gửi liên tục nhịp 20 giây) -> 32 POST trong ~15 phút thì Cloudflare 429 và bắt
 # nghỉ 1 giờ; 03/12 với 900 (nghỉ ~10 phút) -> 15 + 7 = 22 POST trong ~18 phút cũng bị 429. Mỗi lần 429 mất 1 giờ,
 # đắt hơn nhiều so với chờ thêm 10 phút. Cũng KHÔNG tăng TRIES: một đợt 20 POST liền (~7 phút) đã sát ngưỡng chặn.
-BUSY_WAIT = 1500
+BUSY_WAIT = 1200
 STALE_SLOT_SEC = 6 * 3600          # khung đã quá giờ lâu hơn chừng này thì bỏ qua (dùng khung mới hơn)
 # Cloudflare trước faucet chặn theo IP (429 trang HTML, "error code: 1015") khi gửi dày: KHÔNG phải faucet từ chối
 # (yêu cầu chưa tới faucet) -> giữ nguyên nonce, nghỉ chừng này rồi thử lại. Testnet 01/12 08:38Z: faucet trả 503
