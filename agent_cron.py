@@ -3816,7 +3816,8 @@ def testnet_claim_step(state: dict, private_key, now: float = None) -> str:
         addr = flop_gateway.wallet_address(wk)
         rec, outcome, alert = fac.run_step(state.get(fac.KEY), wk, addr, time.time() if now is None else now,
                                            _claim_http_get, _claim_http_post, grants_fn=_claim_wallet_txs,
-                                           http_get_receipt=_claim_http_get_receipt)
+                                           http_get_receipt=_claim_http_get_receipt,
+                                           window=fac.env_window(), clock=time.time if now is None else None)
         if outcome == "wait":
             return outcome
         print(f"[claim] faucet testnet: {outcome}")

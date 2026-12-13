@@ -128,11 +128,74 @@ def _wait_s(resp_headers, body) -> int:
 
 def _new_nonce(rec: dict, now: float) -> str:
     n = int(now * 1000)
-    try:
-        n = max(n, int(rec.get("last_nonce") or 0) + 1)
-    except (TypeError, ValueError):
-        pass
+    for k in ("last_nonce", "nonce_floor"):
+        try:
+            n = max(n, int(rec.get(k) or 0) + 1)
+        except (TypeError, ValueError):
+            pass
     return str(n)
+
+
+# KHUNG GIỜ XIN (chủ ví chọn 13/12): hai làn (máy nhà + Actions) dùng CHUNG một tài khoản faucet; gửi cùng lúc thì nonce
+# đè nhau (409 nonce_reused). Chia chu kỳ WINDOW_PERIOD (20 phút, theo giờ UTC) thành hai khung riêng: mỗi làn chỉ GỬI
+# yêu cầu xin trong khung của mình (hỏi trạng thái async thì lúc nào cũng được). "a-b" = phút a tới phút b trong chu kỳ
+# 20 phút, b < a = vắt qua đầu chu kỳ (vd "14-4" = phút 14..20 và 0..4). Lần gửi cuối phải trước hết khung SEND_MARGIN giây
+# (một yêu cầu có thể chờ tới 30 giây). Trống / "off" / sai = không giới hạn (forks không đổi hành vi).
+WINDOW_PERIOD = 1200
+SEND_MARGIN = 35
+
+
+def claim_window(raw):
+    """"a-b" (phút trong chu kỳ 20 phút) -> (giây đầu, giây cuối); trống / off / sai -> None."""
+    raw = str(raw or "").strip().lower()
+    if not raw or raw in ("off", "0", "none"):
+        return None
+    try:
+        a, b = (int(x) for x in raw.split("-", 1))
+    except ValueError:
+        return None
+    if not (0 <= a < 20 and 0 <= b <= 20) or a % 20 == b % 20:
+        return None
+    return a * 60, (b % 20) * 60
+
+
+def env_window():
+    return claim_window(os.environ.get("FLOP_FAUCET_CLAIM_WINDOW", ""))
+
+
+def _win_rel(t: float, w) -> tuple:
+    """(giây đã qua kể từ đầu khung gần nhất, độ dài khung)."""
+    a, b = w
+    return (t % WINDOW_PERIOD - a) % WINDOW_PERIOD, ((b - a) % WINDOW_PERIOD) or WINDOW_PERIOD
+
+
+def in_window(t: float, w) -> bool:
+    """Được GỬI yêu cầu xin lúc t? (w None = luôn được)."""
+    if w is None:
+        return True
+    rel, length = _win_rel(t, w)
+    return rel < length - SEND_MARGIN
+
+
+def next_window_start(t: float, w) -> int:
+    """Giờ bắt đầu khung KẾ TIẾP sau t (khung đang mở thì là khung sau nó)."""
+    rel, _ = _win_rel(t, w)
+    return int(t - rel + WINDOW_PERIOD + 0.999)
+
+
+def nonce_floor(body) -> int:
+    """409 nonce_reused: faucet báo "sign a nonce greater than N" -> N (không có -> 0)."""
+    import re
+    body = body if isinstance(body, dict) else {}
+    for k in ("minNonce", "nonceFloor", "lastNonce"):
+        try:
+            v = int(str(body.get(k) or "").strip())
+            if v > 0:
+                return v
+        except ValueError:
+            pass
+    m = re.search(r"greater than (\d+)", str(body.get("error") or "") + " " + str(body.get("message") or ""))
+    return int(m.group(1)) if m else 0
 
 
 def _same_account(a: str, b: str) -> bool:
@@ -199,11 +262,12 @@ def _trim(rec: dict) -> dict:
 
 
 def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, grants_fn=None, http_get_receipt=None,
-             sleep=time.sleep, log=print):
+             sleep=time.sleep, log=print, window=None, clock=None):
     """Một lượt. `http_get(url) -> (status, json|None)`, `http_post(url, body) -> (status, json|None, headers)`.
     `grants_fn(address)` -> giao dịch explorer gần đây của ví (None = không kiểm on-chain).
     `http_get_receipt(url, receipt) -> (status, json|None, headers)` hỏi trạng thái làn async (None = không dùng async).
     `sleep` / `log` chỉ dùng cho đợt gửi khi bận (FLOP_FAUCET_BUSY_TRIES > 1).
+    `window` (claim_window) = chỉ GỬI yêu cầu xin trong khung đó; `clock()` = giờ thật trong đợt (mặc định now + giây đã ngủ).
     Trả (rec mới, outcome, alert|None). Không ném lỗi mạng ra ngoài; rec luôn có `at` (luật blob bền)."""
     rec = dict(rec) if isinstance(rec, dict) else {}
     now_i = int(now)
@@ -305,23 +369,37 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
     wrapped = rec.get("variant") == "wrapped"
     tries = busy_tries()
     sent_n = 0                                   # số lần gửi trong đợt bận (không tính lần thử lại bản <Bytes>)
+    napped = [0]
+
+    def t_now():
+        return clock() if clock is not None else now + napped[0]
+
+    if window is not None and not in_window(t_now(), window):
+        # Ngoài khung của làn này (làn kia đang xin): không gửi, hẹn đầu khung kế tiếp.
+        return done("window-wait", retry=max(60, next_window_start(t_now(), window) - now_i))
 
     def again(st, detail):
         """Faucet chưa có kết quả cuối: còn lượt trong đợt -> nghỉ BUSY_PAUSE_SEC rồi gửi lại (True)."""
         if tries <= 1 or sent_n >= tries:
             return False
+        if window is not None and not in_window(t_now() + BUSY_PAUSE_SEC, window):
+            return False                         # khung sắp hết: dừng đợt, nhường làn kia
         log(f"[claim] [{sent_n}/{tries}] faucet bận ({st} {detail}) — chờ {BUSY_PAUSE_SEC}s, "
             f"{'giữ nguyên nonce' if rec.get('nonce') else 'ký nonce mới'}")
         sleep(BUSY_PAUSE_SEC)
+        napped[0] += BUSY_PAUSE_SEC
         return True
 
     def busy_retry(wait, single):
-        # Hết đợt (tries > 1): nghỉ BUSY_BURST_WAIT tính từ đầu đợt (giống máy nhà); một lần/lượt: như cũ.
+        # Có khung: đợt kế ở đầu khung kế tiếp (20 phút một đợt). Không khung, hết đợt (tries > 1): nghỉ
+        # BUSY_BURST_WAIT tính từ đầu đợt (giống máy nhà); một lần/lượt: như cũ.
+        if window is not None:
+            return max(next_window_start(t_now(), window) - now_i, wait or 0)
         return max(BUSY_BURST_WAIT, wait or 0) if tries > 1 else single
 
     sig_tries = 0
     while sig_tries < 2:
-        nonce = str(rec.get("nonce") or "") or _new_nonce(rec, now)
+        nonce = str(rec.get("nonce") or "") or _new_nonce(rec, t_now())
         rec["nonce"] = nonce
         rec["last_nonce"] = nonce
         sig = sign(wallet_priv, message(gen, address, nonce), wrapped)
@@ -397,6 +475,15 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
             return done("claimed-queued", retry=REFILL_RETRY,
                         alert=f"✅ Faucet testnet: yêu cầu của ví {address[:8]}…{address[-4:]} đã vào hàng cấp "
                               "(grant_pending) — coi là đã nhận.")
+        if st == 409 and reason == "nonce_reused":
+            # Làn kia đã dùng nonce cao hơn (cùng tài khoản): KHÔNG phải bị từ chối -> ký nonce mới cao hơn mốc faucet báo,
+            # gửi lại ngay trong đợt (còn khung), không thì đợt kế. Trước 13/12 rơi vào nhánh dưới = chờ 6 giờ.
+            fl = nonce_floor(body)
+            if fl:
+                rec["nonce_floor"] = max(fl, int(rec.get("nonce_floor") or 0))
+            if again(st, "nonce_reused"):
+                continue
+            return done(f"nonce-reused-new-nonce:{st}", retry=busy_retry(wait, max(60, wait or 0)))
         first = rec.get("refused_reason") != reason
         rec["refused_reason"] = reason
         msg = str(body.get("error") or "")[:160]
