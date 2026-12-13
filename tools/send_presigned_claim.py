@@ -43,7 +43,7 @@ from claim_faucet import UA, http_get, http_post  # noqa: E402
 DEFAULT_FILE = Path(os.environ.get("USERPROFILE") or Path.home()) / ".flop-faucet" / "faucet_presigned.json"
 EXPLORER = "https://testnet.flopscan.io"
 TRIES = 15
-PAUSE_SEC = 30                     # chủ ví chọn 13/12 tối: 15 lần cách 30 giây (~7 phút), đợt mỗi 20 phút
+PAUSE_SEC = 20                     # chủ ví chọn 14/12: 15 lần cách 20 giây (~5 phút), đợt mỗi 20 phút (khung giờ)
 CLOSED_WAIT = 1800
 TRANSIENT_WAIT = 900
 # Faucet vẫn bận sau một đợt TRIES x PAUSE_SEC (~7 phút): hẹn lại 20 phút tính từ ĐẦU đợt (chủ ví chọn 13/12 tối;
@@ -53,7 +53,7 @@ TRANSIENT_WAIT = 900
 # đắt hơn nhiều so với chờ thêm 10 phút. Cũng KHÔNG tăng TRIES: một đợt 20 POST liền (~7 phút) đã sát ngưỡng chặn.
 BUSY_WAIT = 1200
 # KHUNG GIỜ (chủ ví 13/12, xem flop_agent_claim.claim_window): máy nhà chỉ GỬI yêu cầu xin ở phút 4..14 của mỗi chu kỳ
-# 20 phút (UTC) — tác vụ chạy :04:29 / :24:29 / :44:29 -> đủ 15 lần x 30 giây; khung đã ký sẵn HH:05Z luôn rơi vào khung
+# 20 phút (UTC) — tác vụ chạy :04:29 / :24:29 / :44:29 -> đủ 15 lần x 20 giây; chữ ký sẵn :04/:24/:44Z (ký lại 14/12) luôn rơi vào khung
 # này. Làn Actions dùng phần còn lại (Variable FLOP_FAUCET_CLAIM_WINDOW=14-4). Biến môi trường cùng tên trên máy đổi được.
 HOME_WINDOW = "4-14"
 STALE_SLOT_SEC = 6 * 3600          # khung đã quá giờ lâu hơn chừng này thì bỏ qua (dùng khung mới hơn)
