@@ -43,12 +43,13 @@ REFUSE_MIN = 6 * 3600              # bị từ chối không kèm giờ chờ ->
 # `queue: "busy"` (edge/proxy đầy, chưa tới faucet) -> giữ nonce, chờ Retry-After, gửi lại đúng yêu cầu. Fork huongswt 07/12: 129 lượt liền gửi
 # lại cùng nonce khi bận. Faucet không báo giờ chờ -> BUSY_RETRY.
 BUSY_RETRY = 300
-# ĐỢT GỬI KHI BẬN (FLOP_FAUCET_BUSY_TRIES > 1, chủ ví chọn 13/12): giống máy nhà — gửi lại trong cùng lượt, cách nhau
-# 20 giây, tối đa 15 lần (~5 phút); vẫn bận -> nghỉ ~20 phút tính từ đầu đợt. KHÔNG tăng quá 15 / rút ngắn nhịp: máy nhà
-# 02–03/12 bị Cloudflare chặn 1 giờ khi 20–32 POST trong ~15–18 phút.
+# ĐỢT GỬI KHI BẬN (FLOP_FAUCET_BUSY_TRIES > 1, chủ ví chọn 13/12): gửi lại trong cùng lượt, cách nhau 30 giây, tối đa
+# 15 lần (~7 phút); vẫn bận -> đợt kế 20 phút tính từ đầu đợt (chủ ví chọn 13/12 tối, faucet bận liên tục từ 07:29Z).
+# = 15 POST / 20 phút từ IP runner GitHub (máy nhà IP riêng). KHÔNG tăng quá 15 / rút ngắn nhịp: máy nhà 02–03/12 bị
+# Cloudflare chặn 1 giờ khi 20–32 POST trong ~15–18 phút.
 BUSY_TRIES_MAX = 15
-BUSY_PAUSE_SEC = 20
-BUSY_BURST_WAIT = 1500
+BUSY_PAUSE_SEC = 30
+BUSY_BURST_WAIT = 1200
 # Từ chối không kèm giờ chờ, theo lý do (mặc định REFUSE_MIN): `transfer_failed` "is final and unpaid: sign a higher
 # nonce" -> 15 phút; `agent_spend_missing` (lần nhận trước chưa chi cho miner) -> 2 giờ: agent thường chi ngay sau khi
 # mở được kênh, 6 giờ làm trễ cả lượt nhận; vẫn tối đa ~12 lần/ngày nếu agent kẹt.
