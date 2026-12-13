@@ -405,3 +405,51 @@ def test_busy_cadence_15_tries_30s_every_20min():
     # chủ ví 13/12: đợt 15 lần cách 30 giây, mỗi 20 phút một đợt; đợt phải xong trước giờ đợt kế
     assert (sp.TRIES, sp.PAUSE_SEC, sp.BUSY_WAIT) == (15, 30, 1200)
     assert (sp.TRIES - 1) * sp.PAUSE_SEC < sp.BUSY_WAIT
+
+
+# --- Khung giờ máy nhà (13/12) + 409 nonce_reused (làn Actions đã dùng nonce cao hơn) ---
+
+HOME_W = fac.claim_window(sp.HOME_WINDOW)
+
+
+def test_home_window_matches_task_schedule_and_presigned_slots():
+    assert HOME_W == (240, 840)
+    for h in range(24):                                        # chữ ký HH:05Z và lượt :04:29 / :24:29 / :44:29
+        assert fac.in_window(DAY0 + h * 3600 + 5 * 60, HOME_W)
+        assert fac.in_window(DAY0 + h * 3600 + 4 * 60 + 29, HOME_W)
+    # đợt 15 lần x 30 giây bắt đầu :04:29 xong trước khi hết khung (phút 14)
+    assert fac.in_window(DAY0 + 4 * 60 + 29 + 14 * sp.PAUSE_SEC, HOME_W)
+
+
+def test_home_outside_window_sends_nothing():
+    sent, st = [], {}
+    now = DAY0 + 20 * 3600 + 16 * 60                           # phút 16 của chu kỳ: khung làn Actions
+    out = sp.run(_doc(), st, now, get=_get, post=_post([], sent), txs_fn=lambda a: [], window=HOME_W)
+    assert out == "window-wait" and sent == [] and "pending" not in st
+    assert st["next_ts"] == DAY0 + 20 * 3600 + 20 * 60 + 240
+
+
+def test_home_burst_stops_at_window_end_then_next_window():
+    sent, naps, st = [], [], {}
+    now = DAY0 + 20 * 3600 + 10 * 60                           # phút 10: còn 4 phút khung
+    out = sp.run(_doc(), st, now, get=_get, post=_post([(503, {"reason": "faucet_busy"})] * sp.TRIES, sent),
+                 txs_fn=lambda a: [], sleep=naps.append, log=lambda m: None, window=HOME_W)
+    assert out == "busy-retry-later" and len(sent) == 7 and st["pending"] == sent[0]["nonce"]
+    assert st["next_ts"] == DAY0 + 20 * 3600 + 20 * 60 + 240
+
+
+def test_home_nonce_reused_moves_to_next_signature_above_floor_not_6h():
+    st = {"pending": str((DAY0 + 19 * 3600 + 5 * 60) * 1000)}
+    now = DAY0 + 20 * 3600 + 6 * 60
+    floor = (DAY0 + 20 * 3600 + 30 * 60) * 1000                # làn Actions đã dùng nonce 20:30Z
+    sent = []
+    r409 = (409, {"reason": "nonce_reused", "error": f"Nonce already used; sign a nonce greater than {floor}"})
+    out = sp.run(_doc(), st, now, get=_get, post=_post([r409], sent), txs_fn=lambda a: [], window=HOME_W)
+    assert out == "nonce-reused-next-signature" and "pending" not in st and st["nonce_floor"] == str(floor)
+    assert st["next_ts"] == DAY0 + 21 * 3600 + 5 * 60          # chữ ký kế tiếp cao hơn mốc: 21:05Z (không phải 6 giờ)
+    # tới giờ: gửi đúng chữ ký 21:05Z
+    sent2 = []
+    ok = (200, {"success": True, "txHash": "0xabc"})
+    out2 = sp.run(_doc(), st, DAY0 + 21 * 3600 + 5 * 60 + 29, get=_get, post=_post([ok], sent2),
+                  txs_fn=lambda a: [], window=HOME_W)
+    assert out2.startswith("claimed") and sent2[0]["nonce"] == str((DAY0 + 21 * 3600 + 5 * 60) * 1000)

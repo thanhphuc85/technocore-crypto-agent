@@ -459,3 +459,62 @@ def test_burst_wrapped_signature_retry_not_counted(monkeypatch):
     rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([bad, busy, busy], sent), sleep=lambda s: None,
                                log=lambda m: None)
     assert out == "busy-edge-keep-nonce:503" and len(sent) == 3
+
+
+# --- Khung giờ xin (13/12): hai làn không gửi cùng lúc; 409 nonce_reused = ký nonce mới, không chờ 6 giờ ---
+
+CYCLE0 = int(NOW) - int(NOW) % fac.WINDOW_PERIOD          # đầu một chu kỳ 20 phút
+
+
+def test_claim_window_parse_and_membership():
+    assert fac.claim_window("") is None and fac.claim_window("off") is None and fac.claim_window("x") is None
+    assert fac.claim_window("5-5") is None and fac.claim_window("25-3") is None
+    home, gh = fac.claim_window("4-14"), fac.claim_window("14-4")
+    assert home == (240, 840) and gh == (840, 240)
+    for m in range(20):
+        t = CYCLE0 + m * 60 + 1
+        # đúng một làn được gửi ở mỗi phút (trừ SEND_MARGIN cuối mỗi khung: không làn nào)
+        assert fac.in_window(t, home) != fac.in_window(t, gh) or (m in (13, 3))
+    assert fac.in_window(CYCLE0 + 17 * 60, gh) and fac.in_window(CYCLE0 + 2 * 60, gh)
+    assert not fac.in_window(CYCLE0 + 840 - 10, home)                       # sát cuối khung: không gửi nữa
+    assert fac.next_window_start(CYCLE0 + 300, home) == CYCLE0 + 1200 + 240
+    assert fac.next_window_start(CYCLE0 + 100, home) == CYCLE0 + 240
+    assert fac.next_window_start(CYCLE0 + 100, gh) == CYCLE0 + 840
+    assert fac.in_window(123, None)
+
+
+def test_outside_window_sends_nothing_and_waits_for_own_window():
+    sent = []
+    rec, out, _ = fac.run_step({}, KEY, ADDR, CYCLE0 + 300, _get(), _post([], sent), window=fac.claim_window("14-4"))
+    assert out == "window-wait" and sent == [] and rec["next_ts"] == CYCLE0 + 840
+
+
+def test_burst_stops_before_window_closes_then_next_window(monkeypatch):
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "15")
+    sent, slept = [], []
+    busy = (503, {"reason": "faucet_busy", "queue": "busy"}, None)
+    t0 = CYCLE0 + 17 * 60                                   # phút 17 của khung 14-4 (hết ở phút 24 = 1440 s)
+    rec, out, _ = fac.run_step({}, KEY, ADDR, t0, _get(), _post([busy] * 15, sent), sleep=slept.append,
+                               log=lambda m: None, window=fac.claim_window("14-4"))
+    # gửi lúc 0, 30, ... chỉ khi còn > SEND_MARGIN trước 1440: (1440-35-1020)/30 -> 13 lần (0..360 s)
+    assert out == "busy-edge-keep-nonce:503" and len(sent) == 13 and len(slept) == 12
+    assert rec["next_ts"] == CYCLE0 + 1200 + 840             # đầu khung kế tiếp của làn này
+
+
+def test_nonce_reused_signs_above_faucet_floor_instead_of_6h(monkeypatch):
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "15")
+    floor = int(NOW * 1000) + 5_000_000
+    sent = []
+    r409 = (409, {"reason": "nonce_reused", "error": f"Nonce already used; sign a nonce greater than {floor}"}, None)
+    ok = (200, {"success": True, "amount": 115, "txHash": "0xbeef"}, None)
+    rec, out, alert = fac.run_step({"nonce": str(int(NOW * 1000) - 1000)}, KEY, ADDR, NOW, _get(),
+                                   _post([r409, ok], sent), sleep=lambda s: None, log=lambda m: None)
+    assert out == "claimed" and len(sent) == 2 and int(sent[1][1]["nonce"]) == floor + 1 and "115" in alert
+
+
+def test_nonce_reused_single_try_retries_in_a_minute_not_6h(monkeypatch):
+    monkeypatch.delenv("FLOP_FAUCET_BUSY_TRIES", raising=False)
+    r409 = (409, {"reason": "nonce_reused", "error": "sign a nonce greater than 1797141900000"}, None)
+    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([r409], []))
+    assert out == "nonce-reused-new-nonce:409" and rec["next_ts"] == int(NOW) + 60
+    assert rec["nonce"] is None and rec["nonce_floor"] == 1797141900000
