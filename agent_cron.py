@@ -6233,16 +6233,17 @@ def direct_network(testnet: bool) -> str:
 
 # Trần ngân sách bước MUA TRỰC TIẾP (giây). Đo 12/12 trên 22 miner tốt: phiên PAID settle trung vị ~20 phút, 95% quá
 # 12 phút; kênh PAID là settle cộng tác (`cooperative`), nên CLI bị giết ở phút 12 làm phần lớn kênh khoẻ bị hoàn cọc
-# (cap>0: ~50% PAID khi chờ 12 phút, ~80% ở agent khác chờ ~33 phút). 2400 s + dựng môi trường/lưu cache vẫn dưới
-# timeout-minutes 50 của job. Đổi lại lượt có phiên kéo dài tới ~40 phút; cancel-in-progress=false nên không lượt nào
-# bị huỷ giữa chừng, chỉ các lượt đang chờ bị gộp.
-DIRECT_BUDGET_MAX_SEC = 2400.0
+# (cap>0: ~50% PAID khi chờ 12 phút, ~80% ở agent khác chờ ~33 phút). 13/12: phiên dài thêm 5 phút (FLOP_DIRECT_TIMEOUT_SEC
+# 1800 -> 2100) cần lượt dài thêm chừng ấy -> trần 2700 s; + dựng môi trường/lưu cache vẫn dưới timeout-minutes 55 của
+# job. Đổi lại lượt có phiên kéo dài tới ~45 phút; cancel-in-progress=false nên không lượt nào bị huỷ giữa chừng, chỉ
+# các lượt đang chờ bị gộp.
+DIRECT_BUDGET_MAX_SEC = 2700.0
 
 
 def direct_deadline() -> float:
     """Hạn của bước MUA TRỰC TIẾP (giây epoch). Phiên phải sống tới khi miner settle (thường 15-25 phút), nên không vừa
     ngân sách chung 900 s; sau bước này chỉ còn việc nhẹ (radar, telemetry, sao lưu KV). Mặc định 1020 s, trần
-    DIRECT_BUDGET_MAX_SEC: job có timeout-minutes 50 và còn các bước dựng môi trường/lưu cache ngoài Python."""
+    DIRECT_BUDGET_MAX_SEC: job có timeout-minutes 55 và còn các bước dựng môi trường/lưu cache ngoài Python."""
     if _RUN_STARTED is None:
         return float("inf")
     return _RUN_STARTED + max(60.0, min(DIRECT_BUDGET_MAX_SEC, _env_float("FLOP_DIRECT_RUN_BUDGET_SEC", 1020)))
