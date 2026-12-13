@@ -369,9 +369,9 @@ def test_busy_tries_env_default_and_clamp(monkeypatch):
         assert fac.busy_tries() == want
 
 
-def test_burst_cadence_30s_every_20min():
-    # chủ ví 13/12: đợt 15 lần cách 30 giây, mỗi 20 phút một đợt (= 15 POST/20 phút, dưới ngưỡng Cloudflare 20–32/15–18 phút)
-    assert (fac.BUSY_TRIES_MAX, fac.BUSY_PAUSE_SEC, fac.BUSY_BURST_WAIT) == (15, 30, 1200)
+def test_burst_cadence_20s_every_20min():
+    # chủ ví 14/12: đợt 15 lần cách 20 giây, mỗi 20 phút một đợt (= 15 POST/20 phút, dưới ngưỡng Cloudflare 20–32/15–18 phút)
+    assert (fac.BUSY_TRIES_MAX, fac.BUSY_PAUSE_SEC, fac.BUSY_BURST_WAIT) == (15, 20, 1200)
     assert (fac.BUSY_TRIES_MAX - 1) * fac.BUSY_PAUSE_SEC < fac.BUSY_BURST_WAIT
 
 
@@ -493,11 +493,14 @@ def test_burst_stops_before_window_closes_then_next_window(monkeypatch):
     monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "15")
     sent, slept = [], []
     busy = (503, {"reason": "faucet_busy", "queue": "busy"}, None)
-    t0 = CYCLE0 + 17 * 60                                   # phút 17 của khung 14-4 (hết ở phút 24 = 1440 s)
+    t0 = CYCLE0 + 21 * 60                                   # phút 21 của khung 14-4 (hết ở phút 24 = 1440 s)
+    w = fac.claim_window("14-4")
     rec, out, _ = fac.run_step({}, KEY, ADDR, t0, _get(), _post([busy] * 15, sent), sleep=slept.append,
-                               log=lambda m: None, window=fac.claim_window("14-4"))
-    # gửi lúc 0, 30, ... chỉ khi còn > SEND_MARGIN trước 1440: (1440-35-1020)/30 -> 13 lần (0..360 s)
-    assert out == "busy-edge-keep-nonce:503" and len(sent) == 13 and len(slept) == 12
+                               log=lambda m: None, window=w)
+    # chỉ gửi khi còn > SEND_MARGIN trước khi hết khung (1440 s)
+    n = sum(1 for k in range(15) if fac.in_window(t0 + k * fac.BUSY_PAUSE_SEC, w))
+    assert 1 < n < 15
+    assert out == "busy-edge-keep-nonce:503" and len(sent) == n and len(slept) == n - 1
     assert rec["next_ts"] == CYCLE0 + 1200 + 840             # đầu khung kế tiếp của làn này
 
 

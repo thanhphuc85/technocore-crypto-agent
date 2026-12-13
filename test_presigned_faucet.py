@@ -401,9 +401,9 @@ def test_long_retry_after_defers_to_the_next_scheduled_run():
     assert out == "async-pending" and st["next_ts"] == now + 600 and st["receipt"] == "r"
 
 
-def test_busy_cadence_15_tries_30s_every_20min():
-    # chủ ví 13/12: đợt 15 lần cách 30 giây, mỗi 20 phút một đợt; đợt phải xong trước giờ đợt kế
-    assert (sp.TRIES, sp.PAUSE_SEC, sp.BUSY_WAIT) == (15, 30, 1200)
+def test_busy_cadence_15_tries_20s_every_20min():
+    # chủ ví 14/12: đợt 15 lần cách 20 giây, mỗi 20 phút một đợt; đợt phải xong trước giờ đợt kế
+    assert (sp.TRIES, sp.PAUSE_SEC, sp.BUSY_WAIT) == (15, 20, 1200)
     assert (sp.TRIES - 1) * sp.PAUSE_SEC < sp.BUSY_WAIT
 
 
@@ -417,7 +417,7 @@ def test_home_window_matches_task_schedule_and_presigned_slots():
     for h in range(24):                                        # chữ ký HH:05Z và lượt :04:29 / :24:29 / :44:29
         assert fac.in_window(DAY0 + h * 3600 + 5 * 60, HOME_W)
         assert fac.in_window(DAY0 + h * 3600 + 4 * 60 + 29, HOME_W)
-    # đợt 15 lần x 30 giây bắt đầu :04:29 xong trước khi hết khung (phút 14)
+    # đợt 15 lần x PAUSE_SEC bắt đầu :04:29 xong trước khi hết khung (phút 14)
     assert fac.in_window(DAY0 + 4 * 60 + 29 + 14 * sp.PAUSE_SEC, HOME_W)
 
 
@@ -431,10 +431,12 @@ def test_home_outside_window_sends_nothing():
 
 def test_home_burst_stops_at_window_end_then_next_window():
     sent, naps, st = [], [], {}
-    now = DAY0 + 20 * 3600 + 10 * 60                           # phút 10: còn 4 phút khung
+    now = DAY0 + 20 * 3600 + 11 * 60                           # phút 11: còn 3 phút khung
     out = sp.run(_doc(), st, now, get=_get, post=_post([(503, {"reason": "faucet_busy"})] * sp.TRIES, sent),
                  txs_fn=lambda a: [], sleep=naps.append, log=lambda m: None, window=HOME_W)
-    assert out == "busy-retry-later" and len(sent) == 7 and st["pending"] == sent[0]["nonce"]
+    n = sum(1 for k in range(sp.TRIES) if fac.in_window(now + k * sp.PAUSE_SEC, HOME_W))
+    assert 1 < n < sp.TRIES
+    assert out == "busy-retry-later" and len(sent) == n and st["pending"] == sent[0]["nonce"]
     assert st["next_ts"] == DAY0 + 20 * 3600 + 20 * 60 + 240
 
 
