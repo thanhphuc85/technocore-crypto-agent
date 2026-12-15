@@ -4798,13 +4798,21 @@ def start_jitter_seconds(raw, rng=None):
     return (rng or random).uniform(0, n)
 
 
+GATEWAY_PROMPTS_MAX = 600   # đề tối đa dùng (FLOP_GATEWAY_PROMPTS + FLOP_GATEWAY_PROMPTS_2); trước 16/12: 200
+
+
 def _gateway_prompts(now: int, ctx: str = "") -> list:
     """Đề bài cho các lần mua compute qua gateway. KHÔNG có pool mặc định dùng chung: biên
     nhận on-chain mang prompt_hash, nên các fork gửi cùng đề = trùng hash công khai (tín hiệu
     sybil). Nguồn: FLOP_GATEWAY_PROMPTS ('a|b|c') của operator, không có thì phần thân các câu
     FLOP_KIBBLE_REQUEST_QUESTIONS (cũng do operator đặt). Mỗi đề kèm mốc giờ UTC + DID ngắn
     -> mỗi lần gọi một prompt khác nhau."""
-    raw = [p.strip() for p in os.environ.get("FLOP_GATEWAY_PROMPTS", "").split("|") if p.strip()]
+    # FLOP_GATEWAY_PROMPTS_2: bộ đề thêm (chủ ví 16/12: +300 câu) — một Variable GitHub tối đa 48 KB nên tách biến.
+    raw = []
+    for name in ("FLOP_GATEWAY_PROMPTS", "FLOP_GATEWAY_PROMPTS_2"):
+        for p in os.environ.get(name, "").split("|"):
+            if p.strip() and p.strip() not in raw:
+                raw.append(p.strip())
     if not raw:
         raw = [q["body"] for q in KIBBLE_REQ_QUESTIONS if q.get("body")]
     stamp = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(now))
@@ -4812,8 +4820,8 @@ def _gateway_prompts(now: int, ctx: str = "") -> list:
         # Số liệu thị trường LIVE do chính agent dựng (trusted) -> mỗi đề là một câu hỏi khác thật
         # sự, gắn với tình hình lúc đó, thay vì 120 câu cố định lặp lại khi faucet lớn.
         return [f"{p}\n\nLive market context ({stamp}): {ctx}\n"
-                "(Use the figures where relevant; answer concretely.)" for p in raw[:200]]
-    return [f"{p}\n\n(Answer concretely; as of {stamp}.)" for p in raw[:200]]
+                "(Use the figures where relevant; answer concretely.)" for p in raw[:GATEWAY_PROMPTS_MAX]]
+    return [f"{p}\n\n(Answer concretely; as of {stamp}.)" for p in raw[:GATEWAY_PROMPTS_MAX]]
 
 
 def _gateway_http(method, url, headers=None, json=None, timeout=20):

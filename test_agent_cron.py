@@ -3804,6 +3804,20 @@ def test_gateway_prompts_have_no_shared_default(monkeypatch):
     assert len(p) == 2 and p[0].startswith("Explain HTLC refunds") and "as of 2027-01-15T08:00Z" in p[0]
 
 
+def test_gateway_prompts_read_the_second_set_and_go_past_200(monkeypatch):
+    # chủ ví 16/12: +300 câu trong FLOP_GATEWAY_PROMPTS_2 (một Variable tối đa 48 KB) -> dùng cả hai, tới 600 câu
+    monkeypatch.setattr(ac, "KIBBLE_REQ_QUESTIONS", [])
+    monkeypatch.setenv("FLOP_GATEWAY_PROMPTS", "|".join(f"old {i}" for i in range(200)))
+    monkeypatch.setenv("FLOP_GATEWAY_PROMPTS_2", "|".join(f"new {i}" for i in range(300)) + "|old 5")
+    p = ac._gateway_prompts(1_800_000_000)
+    assert len(p) == 500 and p[0].startswith("old 0") and p[200].startswith("new 0") and p[-1].startswith("new 299")
+    monkeypatch.delenv("FLOP_GATEWAY_PROMPTS")
+    p = ac._gateway_prompts(1_800_000_000)                     # chỉ bộ 2 vẫn đủ
+    assert len(p) == 301 and p[0].startswith("new 0")
+    monkeypatch.setenv("FLOP_GATEWAY_PROMPTS_2", "|".join(f"x{i}" for i in range(900)))
+    assert len(ac._gateway_prompts(1_800_000_000)) == ac.GATEWAY_PROMPTS_MAX == 600
+
+
 def test_gateway_step_without_prompts_does_not_call_out(monkeypatch):
     monkeypatch.delenv("FLOP_GATEWAY_PROMPTS", raising=False)
     monkeypatch.setattr(ac, "KIBBLE_REQ_QUESTIONS", [])
