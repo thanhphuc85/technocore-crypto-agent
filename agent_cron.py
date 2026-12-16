@@ -6051,15 +6051,21 @@ def direct_session_step(state: dict, private_key, now: int) -> str:
                 return None
 
         def balance(addr):
-            # Số dư khả dụng của ví (FLOP): explorer đúng mạng; explorer lỗi/không biết -> đọc THẲNG chain qua RPC
-            # (System.Account: free - frozen). Cả hai không đọc được -> None (không thu theo số dư). Testnet 30/11:
-            # FLOPScan sập cả ngày -> lượt nào cũng "đọc số dư ví lỗi", mất chốt "ví không đủ tiền thì dừng".
-            try:
-                v = balance_explorer(addr)
-            except Exception:
-                v = None
-            if v is None and rpc_url:
-                v = direct_rpc_free_balance(rpc_call, addr)
+            # Số dư khả dụng của ví (FLOP): đọc THẲNG chain qua RPC HTTPS trước (System.Account: free - frozen) — như
+            # đầu chain và hệ số phí; giao dịch và phiên đi qua websocket (CLI/SDK `--rpc wss://`). Explorer chỉ là dự
+            # phòng khi RPC lỗi (FLOPScan hay 503 "Era-T reader unavailable", số dư có thể chậm hơn chain). Cả hai không
+            # đọc được -> None (không thu theo số dư).
+            v = None
+            if rpc_url:
+                try:
+                    v = direct_rpc_free_balance(rpc_call, addr)
+                except Exception:
+                    v = None
+            if v is None:
+                try:
+                    v = balance_explorer(addr)
+                except Exception:
+                    v = None
             return v
 
         rpc_url = direct_rpc_url(network)
