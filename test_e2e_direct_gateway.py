@@ -33,7 +33,8 @@ def test_gateway_and_direct_together_over_many_runs(monkeypatch, tmp_path, gatew
            "TOKEN_LEDGER_FILE": str(tmp_path / "led.json"), "FLOP_PACER_FILE": str(tmp_path / "p.json"),
            "FLOP_DIRECT_ENABLED": "on", "FLOP_DIRECT_MINER": MINER, "FLOP_DIRECT_ENDPOINT": "https://miner.example",
            "FLOP_DIRECT_MODEL": "Qwen/Qwen3-14B", "FLOP_DIRECT_MAX_PER_DAY": "2000", "FLOP_DIRECT_PACE": "off",
-           "FLOP_DIRECT_MAX_PER_RUN": "1", "FLOP_TESTNET_RADAR": "off"}
+           "FLOP_DIRECT_MAX_PER_RUN": "1", "FLOP_TESTNET_RADAR": "off",
+           "FLOP_DIRECT_GATE": "off"}         # cổng chất lượng miner (lõi private) cần >= 50 kênh hoàn tất / miner
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     monkeypatch.delenv("FLOP_SESSION_BACKEND", raising=False)

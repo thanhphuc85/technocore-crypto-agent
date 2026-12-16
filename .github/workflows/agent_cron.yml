@@ -487,6 +487,11 @@ jobs:
           FLOP_DIRECT_PREFER_MINERS: ${{ vars.FLOP_DIRECT_PREFER_MINERS }}
           FLOP_DIRECT_SLOTS_MIN_FREE: ${{ vars.FLOP_DIRECT_SLOTS_MIN_FREE }}
           FLOP_DIRECT_CAPFULL_PAUSE_SEC: ${{ vars.FLOP_DIRECT_CAPFULL_PAUSE_SEC }}
+          FLOP_DIRECT_GATE: ${{ vars.FLOP_DIRECT_GATE }}
+          FLOP_DIRECT_GATE_N: ${{ vars.FLOP_DIRECT_GATE_N }}
+          FLOP_DIRECT_GATE_MIN_PAID: ${{ vars.FLOP_DIRECT_GATE_MIN_PAID }}
+          FLOP_DIRECT_GATE_LAST_N: ${{ vars.FLOP_DIRECT_GATE_LAST_N }}
+          FLOP_DIRECT_GATE_PAID_WITHIN_SEC: ${{ vars.FLOP_DIRECT_GATE_PAID_WITHIN_SEC }}
           # Giới hạn chờ kết nối RPC của CLI (ms, `--rpc-timeout`); trống = 60000. CLI mặc định 10000 hụt khi testnet đông.
           FLOP_DIRECT_RPC_TIMEOUT_MS: ${{ vars.FLOP_DIRECT_RPC_TIMEOUT_MS }}
           # Chấm sức khoẻ miner qua explorer (mặc định bật; "off" = xoay vòng mù như cũ).

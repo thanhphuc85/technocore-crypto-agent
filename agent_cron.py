@@ -4798,6 +4798,7 @@ def start_jitter_seconds(raw, rng=None):
     return (rng or random).uniform(0, n)
 
 
+MINER_GATE_COMPLETED = 50    # số kênh hoàn tất / miner mà cổng chất lượng của lõi private xét (đọc thêm trang explorer)
 GATEWAY_PROMPTS_MAX = 600   # đề tối đa dùng (FLOP_GATEWAY_PROMPTS + FLOP_GATEWAY_PROMPTS_2); trước 16/12: 200
 
 
@@ -5966,11 +5967,23 @@ def direct_session_step(state: dict, private_key, now: int) -> str:
         def miner_channels(miner):
             # Kênh gần đây của MỘT miner (mọi agent) — chấm sức khoẻ: miner còn trả tiền cho ai không.
             # 100 kênh: miner đông khách (30/11: m01 ~30 kênh/giờ) thì 50 kênh chỉ phủ ~1.5 giờ cho tỉ lệ PAID.
-            r = _explorer_get(f"{explorer}/api/compute-channels", params={"miner": miner, "limit": "100"},
-                             headers={"User-Agent": UA}, timeout=15)
-            r.raise_for_status()
-            d = r.json()
-            return d.get("data") if isinstance(d, dict) and isinstance(d.get("data"), list) else []
+            # Cổng chất lượng (lõi private, 17/12) cần 50 kênh HOÀN TẤT gần nhất: miner đông khách có thể còn nhiều kênh
+            # đang mở trong 100 kênh mới nhất (explorer trả tối đa 100) -> đọc thêm trang 2 chỉ khi chưa đủ.
+            def page(offset):
+                r = _explorer_get(f"{explorer}/api/compute-channels",
+                                  params={"miner": miner, "limit": "100", "offset": str(offset)},
+                                  headers={"User-Agent": UA}, timeout=15)
+                r.raise_for_status()
+                d = r.json()
+                return d.get("data") if isinstance(d, dict) and isinstance(d.get("data"), list) else []
+            rows = page(0)
+            done = sum(1 for x in rows if isinstance(x, dict) and str(x.get("status") or "").lower() not in ("", "open"))
+            if len(rows) >= 100 and done < MINER_GATE_COMPLETED:
+                try:
+                    rows = rows + page(100)
+                except Exception:
+                    pass                                  # trang 2 lỗi: dùng trang 1 (lõi tự coi là chưa đủ dữ liệu)
+            return rows
 
         def miner_info(miner):
             # Trạng thái miner trên explorer (availability / isActive / blacklisted) — chỉ để xếp miner hỏng rõ ràng xuống cuối.
