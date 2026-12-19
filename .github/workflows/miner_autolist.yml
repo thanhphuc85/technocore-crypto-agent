@@ -1,12 +1,12 @@
 name: miner-autolist
 
-# Mỗi ngày: quét danh bạ miner qwen3-14b (FLOPMesh), kiểm offer ký sẵn (mailbox) + lịch sử kênh (FLOPScan, có
+# 6 giờ một lần: quét danh bạ miner qwen3-14b (FLOPMesh), kiểm offer ký sẵn (mailbox) + lịch sử kênh (FLOPScan, có
 # thì dùng) bằng đúng cổng chất lượng của lõi private, rồi lưu DANH SÁCH TỰ ĐỘNG vào cache `miner-autolist-`.
 # Agent nạp danh sách này kèm FLOP_DIRECT_MINERS khi FLOP_DIRECT_AUTO_MINERS=on. Chỉ đọc: KHÔNG seed, KHÔNG mở
 # kênh, KHÔNG sửa Variable (không cần token ghi). Lõi private thiếu (fork) hoặc Variable chưa bật -> không chạy.
 on:
   schedule:
-    - cron: '41 2 * * *'     # mỗi ngày 02:41 UTC (lệch giờ chẵn)
+    - cron: '41 2,8,14,20 * * *'   # 6 giờ một lần: 02:41, 08:41, 14:41, 20:41 UTC (lệch giờ chẵn)
   workflow_dispatch:
 
 permissions:
