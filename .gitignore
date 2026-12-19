@@ -32,3 +32,4 @@ flop_faucet.json
 
 # Chữ ký faucet ký sẵn + trạng thái gửi (tools/presign_faucet.py) — không bí mật nhưng không thuộc repo
 faucet_presigned*.json
+miner_autolist.json
