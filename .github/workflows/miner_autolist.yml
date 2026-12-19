@@ -1,0 +1,86 @@
+name: miner-autolist
+
+# Mỗi ngày: quét danh bạ miner qwen3-14b (FLOPMesh), kiểm offer ký sẵn (mailbox) + lịch sử kênh (FLOPScan, có
+# thì dùng) bằng đúng cổng chất lượng của lõi private, rồi lưu DANH SÁCH TỰ ĐỘNG vào cache `miner-autolist-`.
+# Agent nạp danh sách này kèm FLOP_DIRECT_MINERS khi FLOP_DIRECT_AUTO_MINERS=on. Chỉ đọc: KHÔNG seed, KHÔNG mở
+# kênh, KHÔNG sửa Variable (không cần token ghi). Lõi private thiếu (fork) hoặc Variable chưa bật -> không chạy.
+on:
+  schedule:
+    - cron: '41 2 * * *'     # mỗi ngày 02:41 UTC (lệch giờ chẵn)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: miner-autolist
+  cancel-in-progress: false
+
+jobs:
+  autolist:
+    if: vars.FLOP_DIRECT_AUTO_MINERS == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      HAS_CORE: ${{ secrets.CORE_DEPLOY_KEY != '' }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5 (pinned)
+        with:
+          persist-credentials: false
+
+      - name: Load private core
+        if: env.HAS_CORE == 'true'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5 (pinned)
+        with:
+          repository: thanhphuc85/technocore-core
+          ssh-key: ${{ secrets.CORE_DEPLOY_KEY }}
+          path: .core
+          persist-credentials: false
+
+      - name: Overlay private core
+        if: env.HAS_CORE == 'true'
+        run: |
+          n=$(find .core -maxdepth 1 -name '*.py' ! -name 'test_*' | wc -l)
+          if [ "$n" -eq 0 ]; then echo "::error title=Loi private::khong co file .py nao trong technocore-core"; exit 1; fi
+          find .core -maxdepth 1 -name '*.py' ! -name 'test_*' -exec cp {} . \;
+          echo "core=private@$(git -C .core rev-parse --short HEAD) files=$n"
+          rm -rf .core
+
+      - name: Set up Python
+        if: env.HAS_CORE == 'true'
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6 (pinned)
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        if: env.HAS_CORE == 'true'
+        run: pip install --require-hashes --no-deps -r requirements.lock
+
+      # Lần quét trước: giữ lịch sử miner (không xoá khi miner tạm vắng) + quyết định cũ khi explorer lỗi.
+      - name: Restore previous autolist
+        if: env.HAS_CORE == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0 (pinned)
+        with:
+          path: miner_autolist.json
+          key: miner-autolist-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: miner-autolist-
+
+      - name: Scan
+        if: env.HAS_CORE == 'true'
+        env:
+          FLOP_DIRECT_MINERS: ${{ vars.FLOP_DIRECT_MINERS }}
+          FLOP_DIRECT_MAX_FLOP: ${{ vars.FLOP_DIRECT_MAX_FLOP }}
+          FLOP_DIRECT_ESCROW_FROM_OFFER: ${{ vars.FLOP_DIRECT_ESCROW_FROM_OFFER }}
+          FLOP_DIRECT_GATE: ${{ vars.FLOP_DIRECT_GATE }}
+          FLOP_DIRECT_AUTO_TOTAL: ${{ vars.FLOP_DIRECT_AUTO_TOTAL }}
+          FLOP_DIRECT_AUTO_DENY: ${{ vars.FLOP_DIRECT_AUTO_DENY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python miner_autolist.py
+
+      - name: Save autolist
+        if: env.HAS_CORE == 'true' && hashFiles('miner_autolist.json') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0 (pinned)
+        with:
+          path: miner_autolist.json
+          key: miner-autolist-${{ github.run_id }}-${{ github.run_attempt }}

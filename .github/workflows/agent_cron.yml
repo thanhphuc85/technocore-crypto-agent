@@ -88,6 +88,16 @@ jobs:
           restore-keys: |
             technocore-state-
 
+      # Danh sách miner TỰ ĐỘNG (workflow miner-autolist, mỗi ngày). Chỉ dùng khi FLOP_DIRECT_AUTO_MINERS=on; thiếu cache
+      # -> agent chạy với FLOP_DIRECT_MINERS như cũ.
+      - name: Restore miner autolist
+        if: vars.FLOP_DIRECT_AUTO_MINERS == 'on'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0 (pinned, Node 24)
+        with:
+          path: miner_autolist.json
+          key: miner-autolist-none-${{ github.run_id }}
+          restore-keys: miner-autolist-
+
       # Tự kiểm KÊNH CẢNH BÁO — chạy MỌI run. Vì sao cần: hai bước alert bên dưới chỉ chạy
       # `if: failure()`, nên một secret thiếu/sai nằm im cho tới ĐÚNG lúc cần nó nhất (thực tế
       # đã im suốt 200 run vì thiếu TELEGRAM_CHAT_ID). Gọi getMe — API chỉ ĐỌC, không gửi tin,
@@ -494,6 +504,8 @@ jobs:
           FLOP_DIRECT_PREFER_MINERS: ${{ vars.FLOP_DIRECT_PREFER_MINERS }}
           FLOP_DIRECT_SLOTS_MIN_FREE: ${{ vars.FLOP_DIRECT_SLOTS_MIN_FREE }}
           FLOP_DIRECT_SLOT_WATCH_SEC: ${{ vars.FLOP_DIRECT_SLOT_WATCH_SEC }}
+          FLOP_DIRECT_AUTO_MINERS: ${{ vars.FLOP_DIRECT_AUTO_MINERS }}
+          FLOP_DIRECT_AUTO_TOTAL: ${{ vars.FLOP_DIRECT_AUTO_TOTAL }}
           FLOP_DIRECT_CAPFULL_PAUSE_SEC: ${{ vars.FLOP_DIRECT_CAPFULL_PAUSE_SEC }}
           FLOP_DIRECT_GATE: ${{ vars.FLOP_DIRECT_GATE }}
           FLOP_DIRECT_GATE_N: ${{ vars.FLOP_DIRECT_GATE_N }}
