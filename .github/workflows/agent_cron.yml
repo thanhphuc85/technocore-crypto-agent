@@ -462,6 +462,7 @@ jobs:
           FLOP_DIRECT_GATEWAY_URL: ${{ vars.FLOP_DIRECT_GATEWAY_URL }}
           # Ngữ cảnh nối liền giữa các lượt (lõi private): on/off, token trả lời mỗi lượt.
           FLOP_DIRECT_TURN_HISTORY: ${{ vars.FLOP_DIRECT_TURN_HISTORY }}
+          FLOP_DIRECT_LONG_ONE_TURN: ${{ vars.FLOP_DIRECT_LONG_ONE_TURN }}
           FLOP_DIRECT_HISTORY_TOKENS: ${{ vars.FLOP_DIRECT_HISTORY_TOKENS }}
           FLOP_DIRECT_BREAKER_RESET: ${{ vars.FLOP_DIRECT_BREAKER_RESET }}
           FLOP_DIRECT_MAX_PER_DAY: ${{ vars.FLOP_DIRECT_MAX_PER_DAY }}
