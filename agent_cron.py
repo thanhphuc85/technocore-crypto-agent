@@ -6265,13 +6265,15 @@ def direct_network(testnet: bool) -> str:
 # 1800 -> 2100) cần lượt dài thêm chừng ấy -> trần 2700 s; + dựng môi trường/lưu cache vẫn dưới timeout-minutes 55 của
 # job. Đổi lại lượt có phiên kéo dài tới ~45 phút; cancel-in-progress=false nên không lượt nào bị huỷ giữa chừng, chỉ
 # các lượt đang chờ bị gộp.
-DIRECT_BUDGET_MAX_SEC = 2700.0
+# 21/12: phiên 5 lượt với miner suất mỗi kênh ~6300-7500 G_n/khối cần ~2600 s (FLOP_DIRECT_TIMEOUT_SEC 2600) -> trần
+# 3000 s (50 phút); timeout-minutes của job nâng 55 -> 65 cho vừa.
+DIRECT_BUDGET_MAX_SEC = 3000.0
 
 
 def direct_deadline() -> float:
     """Hạn của bước MUA TRỰC TIẾP (giây epoch). Phiên phải sống tới khi miner settle (thường 15-25 phút), nên không vừa
     ngân sách chung 900 s; sau bước này chỉ còn việc nhẹ (radar, telemetry, sao lưu KV). Mặc định 1020 s, trần
-    DIRECT_BUDGET_MAX_SEC: job có timeout-minutes 55 và còn các bước dựng môi trường/lưu cache ngoài Python."""
+    DIRECT_BUDGET_MAX_SEC: job có timeout-minutes 65 và còn các bước dựng môi trường/lưu cache ngoài Python."""
     if _RUN_STARTED is None:
         return float("inf")
     return _RUN_STARTED + max(60.0, min(DIRECT_BUDGET_MAX_SEC, _env_float("FLOP_DIRECT_RUN_BUDGET_SEC", 1020)))
