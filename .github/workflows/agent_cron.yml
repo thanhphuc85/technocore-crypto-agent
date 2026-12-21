@@ -501,6 +501,8 @@ jobs:
           FLOP_DIRECT_MAX_DURATION_SEC: ${{ vars.FLOP_DIRECT_MAX_DURATION_SEC }}
           # RPC đọc nonce ví (gỡ sớm khoản giữ "không rõ kết quả"); trống = testnet.flop.network trên testnet.
           FLOP_DIRECT_RPC_URL: ${{ vars.FLOP_DIRECT_RPC_URL }}
+          # Tự lấy lại cọc kênh hỏng: off = tắt (cọc nằm lại trên chain); trống/on = bật.
+          FLOP_DIRECT_RECOVER: ${{ vars.FLOP_DIRECT_RECOVER }}
           FLOP_DIRECT_RECOVER_FORCE: ${{ vars.FLOP_DIRECT_RECOVER_FORCE }}
           FLOP_DIRECT_PREFER_MINERS: ${{ vars.FLOP_DIRECT_PREFER_MINERS }}
           FLOP_DIRECT_SLOTS_MIN_FREE: ${{ vars.FLOP_DIRECT_SLOTS_MIN_FREE }}
