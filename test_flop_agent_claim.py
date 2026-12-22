@@ -1,5 +1,6 @@
 """Làn agent của faucet testnet (flop_agent_claim): kiểm mạng trước khi ký, đúng chuỗi ký, giữ nonce khi chưa có
 kết quả cuối, thử bản <Bytes> đúng một lần, không gõ lặp khi bị từ chối."""
+import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 import flop_agent_claim as fac
@@ -521,3 +522,62 @@ def test_nonce_reused_single_try_retries_in_a_minute_not_6h(monkeypatch):
     rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([r409], []))
     assert out == "nonce-reused-new-nonce:409" and rec["next_ts"] == int(NOW) + 60
     assert rec["nonce"] is None and rec["nonce_floor"] == 1797141900000
+
+
+# --- 22/12: faucet bận ~5 phút không được giữ chân bước mở phiên khi ví đã đủ FLOP ------------------------------
+
+def _claim_env(monkeypatch, have):
+    from decimal import Decimal
+
+    import agent_cron as ac
+    for k, v in {"FLOP_FAUCET_AGENT_CLAIM": "on", "FLOP_DIRECT_ENABLED": "on", "FLOP_DIRECT_NETWORK": "testnet",
+                 "FLOP_DIRECT_MAX_FLOP": "1.25", "FLOP_DIRECT_PARALLEL": "2", "FLOP_DIRECT_REFUND_RESERVE": "1.9",
+                 "FLOP_DIRECT_RPC_URL": "https://rpc.example", "FLOP_WALLET_USE_DID": "on"}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(ac, "direct_rpc_free_balance", lambda call, addr: None if have is None else Decimal(str(have)))
+    return ac
+
+
+def test_a_busy_faucet_does_not_hold_up_sessions_when_the_wallet_has_enough(monkeypatch):
+    import threading
+    ac, go, ran = _claim_env(monkeypatch, 50), threading.Event(), []
+    monkeypatch.setattr(ac, "testnet_claim_step", lambda st, k: (go.wait(5), ran.append(threading.current_thread().name)))
+    t = ac.testnet_claim_start({}, KEY)
+    assert t is not None and ran == []                       # trả về ngay, faucet còn đang chờ
+    go.set()
+    t.join(5)
+    assert ran == ["faucet-claim"]
+
+
+@pytest.mark.parametrize("have", [None, 0.3, 5.39])
+def test_a_low_or_unknown_balance_still_claims_first(monkeypatch, have):
+    ac, ran = _claim_env(monkeypatch, have), []
+    monkeypatch.setattr(ac, "testnet_claim_step", lambda st, k: ran.append(1))
+    assert ac.testnet_claim_start({}, KEY) is None and ran == [1]
+
+
+def test_no_balance_read_when_the_claim_is_not_due_or_off(monkeypatch):
+    ac, asked = _claim_env(monkeypatch, 50), []
+    monkeypatch.setattr(ac, "_claim_can_wait", lambda k: asked.append(1) or True)
+    assert ac.testnet_claim_start({fac.KEY: {"next_ts": 9_999_999_999}}, KEY) is None and asked == []
+    monkeypatch.setenv("FLOP_FAUCET_AGENT_CLAIM", "off")
+    assert ac.testnet_claim_start({}, KEY) is None and asked == []
+
+
+def test_state_writes_from_two_threads_do_not_lose_keys(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import agent_cron as ac
+    monkeypatch.setattr(ac, "STATE_FILE", str(tmp_path / "state.json"))
+    with ThreadPoolExecutor(4) as ex:
+        list(ex.map(lambda i: ac.save_state({f"k{i}": i}), range(60)))
+    assert ac.load_state() == {f"k{i}": i for i in range(60)}
+
+
+def test_main_waits_for_the_claim_before_saving_to_kv():
+    import inspect
+
+    import agent_cron as ac
+    src = inspect.getsource(ac.main)
+    assert src.index("testnet_claim_start(") < src.index("direct_session_step(") < src.index("_claim_thread.join()") \
+        < src.index("persist_durable_to_kv(")
