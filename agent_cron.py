@@ -4857,10 +4857,15 @@ EXPLORER_RETRY_PAUSE = 1.5
 # lại escrow hết thời gian. Hỏng HẲN một lần (hết lượt thử) thì các lời gọi sau tới cùng host trong EXPLORER_DOWN_SEC
 # trả lỗi NGAY, cùng dạng (Response 503 / ném lỗi mạng). Mỗi lượt là một tiến trình mới: lượt sau thử lại bình thường.
 EXPLORER_DOWN_SEC = 600
-_EXPLORER_DOWN = {}
+# 22/12: mailbox session-offers trả 503 chập chờn (~42% lần gọi, lỗi trong ~0,5 s, thử lại 2 lần là được) chứ không sập hẳn.
+# Một lần đọc hỏng đủ 3 lượt thử mà coi là sập 10 phút thì MỌI miner sau đó bị báo lỗi không qua mạng, agent phải xin offer
+# thẳng từ miner (~80% bị từ chối). Mailbox: phải hỏng hẳn MAILBOX_DOWN_AFTER lần đọc liên tiếp, và chỉ nghỉ MAILBOX_DOWN_SEC.
+MAILBOX_DOWN_SEC = 60
+MAILBOX_DOWN_AFTER = 2
+_EXPLORER_DOWN = {}                      # host -> (nghỉ tới lúc, loại lỗi, số lần đọc hỏng hẳn liên tiếp)
 
 
-def _explorer_get(url, **kw):
+def _explorer_get(url, down_sec=None, down_after=1, **kw):
     """requests.get cho explorer, thử lại tối đa EXPLORER_TRIES lần khi 5xx / timeout / lỗi kết nối. Trả Response
     cuối (caller vẫn tự raise_for_status / xử lý 404); hết lượt mà chỉ có lỗi mạng thì ném lỗi đó."""
     kw.setdefault("headers", {"User-Agent": UA})
@@ -4887,7 +4892,9 @@ def _explorer_get(url, **kw):
             last = r
         if i < EXPLORER_TRIES - 1 and EXPLORER_RETRY_PAUSE > 0:
             time.sleep(EXPLORER_RETRY_PAUSE * (i + 1))
-    _EXPLORER_DOWN[host] = (time.time() + EXPLORER_DOWN_SEC, "exc" if isinstance(last, Exception) else "5xx")
+    fails = (down[2] if down and len(down) > 2 else 0) + 1
+    until = time.time() + (EXPLORER_DOWN_SEC if down_sec is None else down_sec) if fails >= down_after else 0
+    _EXPLORER_DOWN[host] = (until, "exc" if isinstance(last, Exception) else "5xx", fails)
     if isinstance(last, Exception):
         raise last
     return last
@@ -5941,7 +5948,8 @@ def direct_session_step(state: dict, private_key, now: int) -> str:
             block = head_block()
             params = {"miner": miner, "limit": "100", **({"model": model_hash} if model_hash else {}),
                       **({"minExpiry": str(block + 1)} if block is not None else {})}
-            r = _explorer_get(f"{offer_feed}/api/session-offers", params=params, headers={"User-Agent": UA}, timeout=15)
+            r = _explorer_get(f"{offer_feed}/api/session-offers", params=params, headers={"User-Agent": UA}, timeout=15,
+                              down_sec=MAILBOX_DOWN_SEC, down_after=MAILBOX_DOWN_AFTER)
             r.raise_for_status()
             d = r.json()
             rows = d.get("data") if isinstance(d, dict) and isinstance(d.get("data"), list) else []

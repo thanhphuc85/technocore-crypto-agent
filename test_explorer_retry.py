@@ -87,3 +87,35 @@ def test_offer_feed_override_and_other_networks(monkeypatch):
     assert ac._offer_feed("testnet", "https://testnet.flopscan.io") == "https://flopmesh.com"
     monkeypatch.setenv("FLOP_DIRECT_OFFER_INDEXER_URL", "http://insecure.example")
     assert ac._offer_feed("devnet", "https://explorer.devnet.flop.network") == "https://explorer.devnet.flop.network"
+
+
+_MB = {"down_sec": ac.MAILBOX_DOWN_SEC, "down_after": ac.MAILBOX_DOWN_AFTER}
+
+
+def test_one_failed_mailbox_read_does_not_black_out_the_next_miners(monkeypatch):
+    # 22/12: mailbox 503 chập chờn; trước đây 1 lần đọc hỏng làm mọi miner sau bị báo lỗi 10 phút không qua mạng.
+    calls = _seq(monkeypatch, [503] * ac.EXPLORER_TRIES + [200])
+    assert ac._explorer_get("https://mb/api/session-offers", **_MB).status_code == 503
+    assert ac._explorer_get("https://mb/api/session-offers", **_MB).status_code == 200
+    assert len(calls) == ac.EXPLORER_TRIES + 1 and "mb" not in ac._EXPLORER_DOWN
+
+
+def test_a_dead_mailbox_is_skipped_only_briefly(monkeypatch):
+    t = {"now": 1000.0}
+    monkeypatch.setattr(ac.time, "time", lambda: t["now"])
+    n = ac.EXPLORER_TRIES
+    calls = _seq(monkeypatch, [503] * (n * 3) + [200])
+    for _ in range(4):
+        assert ac._explorer_get("https://mb/api/session-offers", **_MB).status_code == 503
+    assert len(calls) == 2 * n                                            # sau 2 lần đọc hỏng: không gọi mạng nữa
+    t["now"] += ac.MAILBOX_DOWN_SEC + 1
+    assert ac._explorer_get("https://mb/api/session-offers", **_MB).status_code == 503 and len(calls) == 3 * n
+    t["now"] += ac.MAILBOX_DOWN_SEC + 1
+    assert ac._explorer_get("https://mb/api/session-offers", **_MB).status_code == 200
+
+
+def test_the_offer_reader_uses_the_mailbox_breaker():
+    import inspect
+    src = inspect.getsource(ac)
+    call = src[src.index('/api/session-offers", params=params'):][:260]
+    assert "down_sec=MAILBOX_DOWN_SEC" in call and "down_after=MAILBOX_DOWN_AFTER" in call
