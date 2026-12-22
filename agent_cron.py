@@ -4857,6 +4857,10 @@ EXPLORER_RETRY_PAUSE = 1.5
 # lại escrow hết thời gian. Hỏng HẲN một lần (hết lượt thử) thì các lời gọi sau tới cùng host trong EXPLORER_DOWN_SEC
 # trả lỗi NGAY, cùng dạng (Response 503 / ném lỗi mạng). Mỗi lượt là một tiến trình mới: lượt sau thử lại bình thường.
 EXPLORER_DOWN_SEC = 600
+# 22/12: 5xx của explorer thường chỉ vài giây. Coi là sập 600 s thì vòng thử lại của flop_direct (12 lần x 5 s mỗi miner)
+# toàn nhận lỗi không qua mạng: mất ~2 phút rồi bỏ đọc 58-148 miner còn lại (9/16 lượt). 5xx: nghỉ ngắn rồi gọi thật lại;
+# lỗi mạng / timeout (mỗi lần chờ tới 15 s) giữ EXPLORER_DOWN_SEC.
+EXPLORER_5XX_DOWN_SEC = 30
 # 22/12: mailbox session-offers trả 503 chập chờn (~42% lần gọi, lỗi trong ~0,5 s, thử lại 2 lần là được) chứ không sập hẳn.
 # Một lần đọc hỏng đủ 3 lượt thử mà coi là sập 10 phút thì MỌI miner sau đó bị báo lỗi không qua mạng, agent phải xin offer
 # thẳng từ miner (~80% bị từ chối). Mailbox: phải hỏng hẳn MAILBOX_DOWN_AFTER lần đọc liên tiếp, và chỉ nghỉ MAILBOX_DOWN_SEC.
@@ -4893,7 +4897,9 @@ def _explorer_get(url, down_sec=None, down_after=1, **kw):
         if i < EXPLORER_TRIES - 1 and EXPLORER_RETRY_PAUSE > 0:
             time.sleep(EXPLORER_RETRY_PAUSE * (i + 1))
     fails = (down[2] if down and len(down) > 2 else 0) + 1
-    until = time.time() + (EXPLORER_DOWN_SEC if down_sec is None else down_sec) if fails >= down_after else 0
+    if down_sec is None:
+        down_sec = EXPLORER_DOWN_SEC if isinstance(last, Exception) else EXPLORER_5XX_DOWN_SEC
+    until = time.time() + down_sec if fails >= down_after else 0
     _EXPLORER_DOWN[host] = (until, "exc" if isinstance(last, Exception) else "5xx", fails)
     if isinstance(last, Exception):
         raise last

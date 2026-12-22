@@ -119,3 +119,23 @@ def test_the_offer_reader_uses_the_mailbox_breaker():
     src = inspect.getsource(ac)
     call = src[src.index('/api/session-offers", params=params'):][:260]
     assert "down_sec=MAILBOX_DOWN_SEC" in call and "down_after=MAILBOX_DOWN_AFTER" in call
+
+
+def test_explorer_5xx_is_retried_for_real_after_a_short_pause_but_network_errors_wait(monkeypatch):
+    t = {"now": 1000.0}
+    monkeypatch.setattr(ac.time, "time", lambda: t["now"])
+    n = ac.EXPLORER_TRIES
+    calls = _seq(monkeypatch, [503] * n + [200] + [requests.Timeout("slow")] * n + [200])
+    assert ac._explorer_get("https://x/api/a").status_code == 503
+    t["now"] += ac.EXPLORER_5XX_DOWN_SEC - 1
+    assert ac._explorer_get("https://x/api/a").status_code == 503 and len(calls) == n
+    t["now"] += 2
+    assert ac._explorer_get("https://x/api/a").status_code == 200 and len(calls) == n + 1
+    with pytest.raises(requests.Timeout):
+        ac._explorer_get("https://x/api/a")
+    t["now"] += ac.EXPLORER_5XX_DOWN_SEC + 1
+    with pytest.raises(requests.ConnectionError):
+        ac._explorer_get("https://x/api/a")
+    assert len(calls) == 2 * n + 1                                        # lỗi mạng: vẫn nghỉ đủ EXPLORER_DOWN_SEC
+    t["now"] += ac.EXPLORER_DOWN_SEC
+    assert ac._explorer_get("https://x/api/a").status_code == 200
