@@ -153,7 +153,7 @@ def test_never_sends_a_nonce_lower_than_one_already_used():
 
 
 def test_transfer_failed_and_spend_missing_retry_sooner_than_six_hours():
-    for reason, wait in (("transfer_failed", 3600), ("agent_spend_missing", 1800)):
+    for reason, wait in (("transfer_failed", 900), ("agent_spend_missing", 1800)):
         sent, st = [], {}
         now = DAY0 + 20 * 3600
         out = sp.run(_doc(), st, now, get=_get, txs_fn=lambda a: [], post=_post([(400, {"reason": reason})], sent))
@@ -369,14 +369,14 @@ def test_async_still_pending_keeps_the_receipt_and_next_run_polls_without_postin
     assert out2.startswith("claimed-async:included") and len(seen) == 1 and len(sent) == 1   # không POST lại
 
 
-def test_async_transfer_failed_moves_to_a_higher_nonce_in_an_hour():
+def test_async_transfer_failed_moves_to_a_higher_nonce_in_15_minutes():
     sent, st = [], {}
     now = DAY0 + 20 * 3600
     out = sp.run(_doc(), st, now, get=_get_async, post=_post([(202, {"status": "pending", "receipt": "r"})], sent),
                  txs_fn=lambda a: [], sleep=lambda s: None, log=lambda m: None,
                  get_receipt=_poll([(502, {"status": "transfer_failed"})], []))
     assert out == "refused:502:transfer_failed" and sent[0]["nonce"] in st["used"] and "receipt" not in st
-    assert st["next_ts"] == now + sp.POLL_MIN_SEC + 3600
+    assert st["next_ts"] == now + sp.POLL_MIN_SEC + 900
 
 
 def test_lost_receipt_resends_the_same_nonce():
@@ -455,3 +455,8 @@ def test_home_nonce_reused_moves_to_next_signature_above_floor_not_6h():
     out2 = sp.run(_doc(), st, DAY0 + 21 * 3600 + 5 * 60 + 29, get=_get, post=_post([ok], sent2),
                   txs_fn=lambda a: [], window=HOME_W)
     assert out2.startswith("claimed") and sent2[0]["nonce"] == str((DAY0 + 21 * 3600 + 5 * 60) * 1000)
+
+
+def test_both_faucet_lanes_wait_the_same_after_a_failed_payout():
+    import flop_agent_claim as actions
+    assert sp.REFUSE_WAIT_BY_REASON["transfer_failed"] == actions.REFUSE_WAIT_BY_REASON["transfer_failed"]

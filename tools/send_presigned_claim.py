@@ -11,7 +11,7 @@ Không cần seed. Mỗi lần chạy (Task Scheduler mỗi 30 phút):
 4. Gửi chữ ký: nonce đang dở (lần trước lỗi tạm thời) dùng LẠI — faucet hứa cùng nonce không trả hai lần; không có thì
    lấy khung đã tới giờ gần nhất chưa dùng, nonce CAO HƠN mọi nonce đã dùng. Faucet bận / 5xx -> thử lại mỗi 20 giây,
    tối đa 15 lần (~5 phút), giữ nonce; vẫn bận -> nghỉ ~20 phút rồi đợt sau. Kết quả cuối: cấp -> hẹn 24 giờ; từ chối
-   -> bỏ nonce đó, hẹn đúng giờ faucet báo (không báo: 1 giờ với `transfer_failed`, 30 phút với `agent_spend_missing`,
+   -> bỏ nonce đó, hẹn đúng giờ faucet báo (không báo: 15 phút với `transfer_failed`, 30 phút với `agent_spend_missing`,
    429 -> 1 giờ, nonce từng bị bận -> ~20 phút rồi dùng khung kế tiếp, còn lại 6 giờ).
    Không bao giờ gõ lặp khi bị từ chối (hướng dẫn chính thức: "Never retry a refusal in a loop").
 5. Làn bất đồng bộ (faucet /chain báo `asyncClaims: true`, từ 10/12): gửi kèm "async": true; faucet trả 202 + biên
@@ -68,10 +68,11 @@ EDGE_MARGIN_SEC = 60
 # Faucet bận: GIỮ nonce, đợt 15 lần x 20 giây, nghỉ ~20 phút (chủ ví chọn 09/12; testnet 07/12 bận ~3,5 giờ rồi
 # nhận được bằng CÙNG nonce). Hướng dẫn chính thức (llms.txt 08/12) nói faucet_busy có thể "record its nonce as
 # failed" -> nếu gửi lại nonce đó bị từ chối hẳn (4xx không kèm giờ chờ) thì KHÔNG nghỉ 6 giờ: nghỉ BUSY_WAIT rồi
-# dùng khung kế tiếp (nonce cao hơn). "`transfer_failed` is final and unpaid: sign a higher nonce" -> 1 giờ.
+# dùng khung kế tiếp (nonce cao hơn). "`transfer_failed` is final and unpaid: sign a higher nonce" -> 15 phút,
+# bằng làn Actions (22/12: ví faucet kẹt lệnh, 3 lần xin hỏng; chờ 1 giờ làm máy nhà lỡ 2 trong 3 khung mỗi giờ).
 # `agent_spend_missing` (lần nhận trước chưa chi cho miner): agent thường chi ngay sau khi nhận -> 30 phút;
 # hiếm gặp vì đã kiểm chi trên explorer trước khi xin (paid_since).
-REFUSE_WAIT_BY_REASON = {"transfer_failed": 3600, "agent_spend_missing": 1800}
+REFUSE_WAIT_BY_REASON = {"transfer_failed": 900, "agent_spend_missing": 1800}
 # LÀN BẤT ĐỒNG BỘ (llms.txt "Get Testnet FLOP", 10/12): /chain báo `asyncClaims: true` -> gửi kèm "async": true. Faucet
 # trả 202 {status: "pending", receipt, Retry-After} = đã giữ chỗ trong sổ; chờ Retry-After rồi hỏi
 # GET <claimPath>/status với "Authorization: Bearer <receipt>" tới khi 200 (included / finalized) hoặc 502
