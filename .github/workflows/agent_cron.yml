@@ -34,9 +34,9 @@ jobs:
     # `lockfiles` trong CI kiểm sẵn trên 26.04 để đổi có chủ đích khi muốn.
     runs-on: ubuntu-24.04
     # Run thường ~1–2 phút; lượt có phiên MUA TRỰC TIẾP chờ miner settle tới FLOP_DIRECT_RUN_BUDGET_SEC
-    # (trần 3000 s = 50 phút, xem DIRECT_BUDGET_MAX_SEC trong agent_cron.py). Mặc định GitHub là 6 GIỜ: một
-    # run treo sẽ giữ hàng đợi `concurrency`. 65 phút đủ cho 50 phút + dựng môi trường/lưu cache + biên.
-    timeout-minutes: 65
+    # (trần 3400 s ≈ 57 phút, xem DIRECT_BUDGET_MAX_SEC trong agent_cron.py). Mặc định GitHub là 6 GIỜ: một
+    # run treo sẽ giữ hàng đợi `concurrency`. 72 phút đủ cho 57 phút + dựng môi trường/lưu cache + biên.
+    timeout-minutes: 72
     env:
       # Có deploy key của lõi private không (fork không có secret này -> false). Secret không dùng trực tiếp trong `if:`.
       HAS_CORE: ${{ secrets.CORE_DEPLOY_KEY != '' }}
