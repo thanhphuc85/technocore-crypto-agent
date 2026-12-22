@@ -6,6 +6,7 @@ import json
 import base64
 import hashlib
 import random
+import threading
 import unicodedata
 from urllib.parse import quote
 import requests
@@ -799,9 +800,17 @@ def state_file_status() -> str:
         return "corrupt"
 
 
+_STATE_LOCK = threading.RLock()        # xin faucet chạy song song với phiên: đọc-gộp-ghi không được chen nhau
+
+
 def save_state(state: dict) -> None:
     """Ghi state kiểu MERGE: gộp với nội dung cũ thay vì ghi đè, để các khóa
     độc lập (last_seq cursor, last_telemetry, last_manifest) không xoá lẫn nhau."""
+    with _STATE_LOCK:
+        _save_state_merge(state)
+
+
+def _save_state_merge(state: dict) -> None:
     try:
         merged = load_state()
         merged.update(state)
@@ -3834,6 +3843,52 @@ def testnet_claim_step(state: dict, private_key, now: float = None) -> str:
 FAUCET_WAIT_MAX = 2 * 86400            # chu kỳ faucet thật = 24h; hẹn xa hơn 2 ngày là rác
 
 
+def _claim_can_wait(private_key) -> bool:
+    """Ví đã đủ FLOP cho mọi phiên của lượt (số phiên song song × trần cọc + phần chừa hoàn cọc) -> không cần chờ faucet.
+    Không đọc được số dư, hoặc chưa đặt trần -> False: xin faucet TRƯỚC như cũ."""
+    try:
+        import flop_direct
+        import flop_gateway
+        if not flop_direct.enabled():
+            return False
+        cap = _env_float("FLOP_DIRECT_MAX_FLOP", 0.0)
+        if cap <= 0:
+            return False
+        import token_manager as _tm
+        url = direct_rpc_url(direct_network(_tm.testnet_enabled()))
+        wk = flop_gateway.wallet_key(private_key)
+        if not url or wk is None:
+            return False
+
+        def call(method, params):
+            r = _rpc_post_retry_429(url, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, 10)
+            r.raise_for_status()
+            return r.json().get("result")
+        have = direct_rpc_free_balance(call, flop_gateway.wallet_address(wk))
+        need = max(1.0, _env_float("FLOP_DIRECT_PARALLEL", 1.0)) * cap + max(0.0, _env_float("FLOP_DIRECT_REFUND_RESERVE", 0.0))
+        return have is not None and float(have) >= need + 1.0
+    except Exception as e:
+        print(f"[claim] không đọc được số dư ({type(e).__name__}) — xin faucet trước khi mở phiên")
+        return False
+
+
+def testnet_claim_start(state: dict, private_key):
+    """Xin faucet. Faucet bận thì một đợt gửi kéo dài ~5 phút: ví đã đủ FLOP -> chạy đợt đó ở luồng phụ trong lúc mở
+    phiên và trả Thread (caller phải join trước khi lưu KV); ví thiếu -> chạy ngay tại chỗ như cũ và trả None."""
+    import flop_agent_claim as fac
+    if not fac.enabled():
+        return None
+    rec = state.get(fac.KEY)
+    due = time.time() >= int((rec if isinstance(rec, dict) else {}).get("next_ts") or 0)
+    if not due or not _claim_can_wait(private_key):
+        testnet_claim_step(state, private_key)
+        return None
+    print("[claim] ví đã đủ FLOP cho lượt này — xin faucet song song với mở phiên")
+    t = threading.Thread(target=testnet_claim_step, args=(state, private_key), name="faucet-claim")
+    t.start()
+    return t
+
+
 def _faucet_retry_after(header, body: dict, text: bool = False):
     """Như _faucet_retry_after_raw nhưng KẸP về [0, FAUCET_WAIT_MAX] và không bao giờ ném lỗi:
     "thử lại sau 999999 phút" hay số khổng lồ trước đây hoặc làm OverflowError, hoặc hẹn lượt
@@ -6727,7 +6782,7 @@ def main():
         print(f"[sim-credit] bỏ qua ({str(e)[:80]})")
 
     faucet_status = faucet_step(state, private_key, did)
-    testnet_claim_step(state, private_key)
+    _claim_thread = testnet_claim_start(state, private_key)
 
     # 3a9) (Tùy chọn, GATED) MUA PHIÊN INFERENCE từ thợ đào FLOP — đường "spend-to-earn" theo
     #      bản nháp FLOP (post session request -> PoUI -> settle). Testnet: đường gateway.
@@ -6919,6 +6974,8 @@ def main():
     #       Mặc định TẮT (FLOP_DIRECT_ENABLED). Độc lập với đường gateway ở trên.
     direct_status = direct_session_step(state, private_key, now)
     direct_watchdog_step(state, now)
+    if _claim_thread is not None:
+        _claim_thread.join()                     # kết quả xin faucet phải có trong state trước khi lưu KV cuối lượt
 
     # 3a9b) Bộ canh CHI THẬT (chỉ testnet): N run liền không có phiên spent_onchain -> Telegram.
     #       Đường chi thật dựng trên giả định API chưa công bố; im lặng = mất các ngày đầu.
