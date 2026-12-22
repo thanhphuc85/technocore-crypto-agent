@@ -70,6 +70,13 @@ jobs:
         env:
           FLOP_DIRECT_MINERS: ${{ vars.FLOP_DIRECT_MINERS }}
           FLOP_DIRECT_MAX_FLOP: ${{ vars.FLOP_DIRECT_MAX_FLOP }}
+          # Cỡ phiên agent đang chạy: thiếu thì chấm theo mặc định (đề 100 KB) và nhận cả miner agent sẽ loại vì suất thấp.
+          FLOP_DIRECT_TURNS: ${{ vars.FLOP_DIRECT_TURNS }}
+          FLOP_DIRECT_TURN_HISTORY: ${{ vars.FLOP_DIRECT_TURN_HISTORY }}
+          FLOP_DIRECT_HISTORY_TOKENS: ${{ vars.FLOP_DIRECT_HISTORY_TOKENS }}
+          FLOP_DIRECT_CONTEXT_BYTES: ${{ vars.FLOP_DIRECT_CONTEXT_BYTES }}
+          FLOP_DIRECT_TIMEOUT_SEC: ${{ vars.FLOP_DIRECT_TIMEOUT_SEC }}
+          FLOP_DIRECT_MAX_DURATION_SEC: ${{ vars.FLOP_DIRECT_MAX_DURATION_SEC }}
           FLOP_DIRECT_ESCROW_FROM_OFFER: ${{ vars.FLOP_DIRECT_ESCROW_FROM_OFFER }}
           FLOP_DIRECT_GATE: ${{ vars.FLOP_DIRECT_GATE }}
           FLOP_DIRECT_AUTO_TOTAL: ${{ vars.FLOP_DIRECT_AUTO_TOTAL }}
