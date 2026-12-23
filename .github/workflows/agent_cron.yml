@@ -462,6 +462,7 @@ jobs:
           # Nhiều lượt trong một kênh (lõi private, LongSession của SDK): số lượt mỗi kênh, 1 = như cũ.
           FLOP_DIRECT_TURNS: ${{ vars.FLOP_DIRECT_TURNS }}
           FLOP_DIRECT_PREPARE_CLOSE_SEC: ${{ vars.FLOP_DIRECT_PREPARE_CLOSE_SEC }}
+          FLOP_DIRECT_SALVAGE: ${{ vars.FLOP_DIRECT_SALVAGE }}
           FLOP_DIRECT_GATEWAY_URL: ${{ vars.FLOP_DIRECT_GATEWAY_URL }}
           # Ngữ cảnh nối liền giữa các lượt (lõi private): on/off, token trả lời mỗi lượt.
           FLOP_DIRECT_TURN_HISTORY: ${{ vars.FLOP_DIRECT_TURN_HISTORY }}
