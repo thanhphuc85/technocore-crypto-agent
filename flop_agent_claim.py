@@ -21,7 +21,7 @@ Env (Repo Variables):
   FLOP_FAUCET_AGENT_CLAIM      on -> bật (mặc định tắt).
   FLOP_FAUCET_TESTNET_URL      gốc faucet testnet (mặc định https://faucet.flop.network).
   FLOP_FAUCET_TESTNET_GENESIS  genesis testnet phải khớp (mặc định hash công bố 2026-11-24).
-  FLOP_FAUCET_BUSY_TRIES       số lần gửi trong MỘT lượt khi faucet bận (mặc định 1 = như cũ; tối đa 15). >1 -> giống
+  FLOP_FAUCET_BUSY_TRIES       số lần gửi trong MỘT lượt khi faucet bận (mặc định 1 = như cũ; tối đa 20). >1 -> giống
                                máy nhà (tools/send_presigned_claim.py): cách nhau BUSY_PAUSE_SEC, hết đợt nghỉ
                                BUSY_BURST_WAIT tính từ đầu đợt.
 """
@@ -43,15 +43,15 @@ REFUSE_MIN = 6 * 3600              # bị từ chối không kèm giờ chờ ->
 # `queue: "busy"` (edge/proxy đầy, chưa tới faucet) -> giữ nonce, chờ Retry-After, gửi lại đúng yêu cầu. Fork huongswt 07/12: 129 lượt liền gửi
 # lại cùng nonce khi bận. Faucet không báo giờ chờ -> BUSY_RETRY.
 BUSY_RETRY = 300
-# ĐỢT GỬI KHI BẬN (FLOP_FAUCET_BUSY_TRIES > 1, chủ ví chọn 13/12): gửi lại trong cùng lượt, cách nhau 30 giây (23/12; 14/12: 20), tối
-# đa 15 lần (~7 phút); vẫn bận -> đợt kế 20 phút tính từ đầu đợt (chủ ví chọn 13/12 tối, faucet bận liên tục từ 07:29Z).
-# = 15 POST / 20 phút từ IP runner GitHub (máy nhà IP riêng). KHÔNG tăng quá 15 / rút ngắn nhịp: máy nhà 02–03/12 bị
-# Cloudflare chặn 1 giờ khi 20–32 POST trong ~15–18 phút.
-BUSY_TRIES_MAX = 15
-BUSY_PAUSE_SEC = 30
-# Từ 23/12 (chủ ví): giữa hai lần gửi chờ ĐÚNG số giây faucet hẹn (retryAfterSeconds / Retry-After); không hẹn -> BUSY_PAUSE_SEC.
-# Hẹn ngắn hơn BUSY_PAUSE_MIN thì vẫn chờ chừng này: 01/12 faucet hẹn 1 giây, làm theo thì lần thứ 4 bị Cloudflare chặn.
-BUSY_PAUSE_MIN = 20
+# ĐỢT GỬI KHI BẬN (FLOP_FAUCET_BUSY_TRIES > 1): gửi lại trong cùng lượt. Chủ ví chọn 23/12: tối đa 20 lần cách nhau 15 giây
+# (~5 phút), đợt kế 20 phút tính từ đầu đợt (trước đó 15 lần x 20 / 30 giây / giờ faucet hẹn).
+# SÁT NGƯỠNG CHẶN: máy nhà 02–03/12 bị Cloudflare chặn 1 giờ khi 22 POST / ~18 phút và 32 POST / ~15 phút. KHÔNG tăng thêm;
+# bị 429 lại thì quay về 15 lần x 30 giây.
+BUSY_TRIES_MAX = 20
+BUSY_PAUSE_SEC = 15
+# Faucet thường hẹn 21–36 giây: vẫn gửi theo nhịp trên (đo 23/12: chờ đúng hẹn không dễ được nhận hơn). Hẹn dài hơn mức này là
+# lời nhắc khác thường -> chờ đúng giờ hẹn.
+BUSY_HONOR_OVER = 60
 BUSY_BURST_WAIT = 1200
 # Từ chối không kèm giờ chờ, theo lý do (mặc định REFUSE_MIN): `transfer_failed` "is final and unpaid: sign a higher
 # nonce" -> 15 phút; `agent_spend_missing` (lần nhận trước chưa chi cho miner) -> 2 giờ: agent thường chi ngay sau khi
@@ -139,9 +139,7 @@ def busy_pause(wait) -> tuple:
     """Nghỉ bao lâu trước lần gửi kế -> (giây, ghi chú cho log). `wait` = số giây faucet hẹn (None = không hẹn)."""
     if wait is None:
         return BUSY_PAUSE_SEC, "faucet không hẹn"
-    if wait < BUSY_PAUSE_MIN:
-        return BUSY_PAUSE_MIN, f"faucet hẹn {int(wait)}s, tối thiểu {BUSY_PAUSE_MIN}s"
-    return int(wait), f"faucet hẹn {int(wait)}s"
+    return (int(wait) if wait > BUSY_HONOR_OVER else BUSY_PAUSE_SEC), f"faucet hẹn {int(wait)}s"
 
 
 def _new_nonce(rec: dict, now: float) -> str:
@@ -435,7 +433,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         return done("window-wait", retry=max(60, next_window_start(t_now(), window) - now_i))
 
     def again(st, detail, wait=None):
-        """Faucet chưa có kết quả cuối: còn lượt trong đợt -> nghỉ đúng số giây faucet hẹn rồi gửi lại (True)."""
+        """Faucet chưa có kết quả cuối: còn lượt trong đợt -> nghỉ theo busy_pause rồi gửi lại (True)."""
         if tries <= 1 or sent_n >= tries:
             return False
         pause, why = busy_pause(wait)
