@@ -455,3 +455,42 @@ def test_home_nonce_reused_moves_to_next_signature_above_floor_not_6h():
     out2 = sp.run(_doc(), st, DAY0 + 21 * 3600 + 5 * 60 + 29, get=_get, post=_post([ok], sent2),
                   txs_fn=lambda a: [], window=HOME_W)
     assert out2.startswith("claimed") and sent2[0]["nonce"] == str((DAY0 + 21 * 3600 + 5 * 60) * 1000)
+
+
+# --- 502 khi hỏi biên nhận: hỏng thật hay chưa rõ (23/12) ---
+
+def _resume(st, now, answer, sent=None, post=(), logs=None):
+    return sp.run(_doc(), st, now, get=_get_async, txs_fn=lambda a: [], sleep=lambda s: None,
+                  log=(logs if logs is not None else []).append, get_receipt=_poll([answer], []),
+                  post=_post(list(post), [] if sent is None else sent))
+
+
+def test_home_502_without_a_reason_keeps_the_receipt_then_resends_the_same_nonce():
+    now, sent, logs = DAY0 + 20 * 3600, [], []
+    nonce = _doc()["claims"][0]["nonce"]
+    for data in (None, {}, {"error": "Bad gateway"}):
+        st = {"pending": nonce, "receipt": "rcpt-SECRET"}
+        assert _resume(st, now, (502, data), logs=logs) == "async-poll-retry:502"
+        assert st["receipt"] == "rcpt-SECRET" and st["pending"] == nonce and nonce not in st.get("used", [])
+        assert st["next_ts"] == now + sp.POLL_ERROR_WAIT
+    assert any("chưa rõ (502" in m for m in logs) and not any("SECRET" in m for m in logs)
+    later = now + fac.UNCLEAR_MAX
+    out = _resume(st, later, (502, None), sent=sent, post=[(200, {"success": True, "txHash": "0x5"})])
+    assert out.startswith("claimed") and sent[0]["nonce"] == nonce and "unclear_ts" not in st
+
+
+def test_home_transfer_failed_in_reason_is_final_and_logged():
+    now, logs = DAY0 + 20 * 3600, []
+    st = {"pending": "123", "receipt": "r", "unclear_ts": now - 60}
+    out = _resume(st, now, (502, {"status": "failed", "reason": "transfer_failed"}), logs=logs)
+    assert out == "refused:502:transfer_failed"
+    assert "123" in st["used"] and not {"receipt", "pending", "unclear_ts"} & set(st) and st["next_ts"] == now + 3600
+    assert any("transfer_failed" in m for m in logs)
+
+
+def test_home_post_answered_502_transfer_failed_is_not_resent_in_the_burst():
+    sent, st, now = [], {}, DAY0 + 20 * 3600
+    out = sp.run(_doc(), st, now, get=_get, txs_fn=lambda a: [], sleep=lambda s: 1 / 0,
+                 post=_post([(502, {"reason": "transfer_failed"})], sent))
+    assert out == "refused:502:transfer_failed" and len(sent) == 1 and sent[0]["nonce"] in st["used"]
+    assert st["next_ts"] == now + 3600
