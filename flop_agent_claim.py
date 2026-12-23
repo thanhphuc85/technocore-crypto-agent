@@ -49,6 +49,9 @@ BUSY_RETRY = 300
 # Cloudflare chặn 1 giờ khi 20–32 POST trong ~15–18 phút.
 BUSY_TRIES_MAX = 15
 BUSY_PAUSE_SEC = 30
+# Từ 23/12 (chủ ví): giữa hai lần gửi chờ ĐÚNG số giây faucet hẹn (retryAfterSeconds / Retry-After); không hẹn -> BUSY_PAUSE_SEC.
+# Hẹn ngắn hơn BUSY_PAUSE_MIN thì vẫn chờ chừng này: 01/12 faucet hẹn 1 giây, làm theo thì lần thứ 4 bị Cloudflare chặn.
+BUSY_PAUSE_MIN = 20
 BUSY_BURST_WAIT = 1200
 # Từ chối không kèm giờ chờ, theo lý do (mặc định REFUSE_MIN): `transfer_failed` "is final and unpaid: sign a higher
 # nonce" -> 15 phút; `agent_spend_missing` (lần nhận trước chưa chi cho miner) -> 2 giờ: agent thường chi ngay sau khi
@@ -130,6 +133,15 @@ def _wait_s(resp_headers, body) -> int:
     if v is None:
         v = _num((resp_headers or {}).get("Retry-After"))
     return None if v is None else int(max(0, min(v, WAIT_MAX)))
+
+
+def busy_pause(wait) -> tuple:
+    """Nghỉ bao lâu trước lần gửi kế -> (giây, ghi chú cho log). `wait` = số giây faucet hẹn (None = không hẹn)."""
+    if wait is None:
+        return BUSY_PAUSE_SEC, "faucet không hẹn"
+    if wait < BUSY_PAUSE_MIN:
+        return BUSY_PAUSE_MIN, f"faucet hẹn {int(wait)}s, tối thiểu {BUSY_PAUSE_MIN}s"
+    return int(wait), f"faucet hẹn {int(wait)}s"
 
 
 def _new_nonce(rec: dict, now: float) -> str:
@@ -422,24 +434,27 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         # Ngoài khung của làn này (làn kia đang xin): không gửi, hẹn đầu khung kế tiếp.
         return done("window-wait", retry=max(60, next_window_start(t_now(), window) - now_i))
 
-    def again(st, detail):
-        """Faucet chưa có kết quả cuối: còn lượt trong đợt -> nghỉ BUSY_PAUSE_SEC rồi gửi lại (True)."""
+    def again(st, detail, wait=None):
+        """Faucet chưa có kết quả cuối: còn lượt trong đợt -> nghỉ đúng số giây faucet hẹn rồi gửi lại (True)."""
         if tries <= 1 or sent_n >= tries:
             return False
-        if window is not None and not in_window(t_now() + BUSY_PAUSE_SEC, window):
+        pause, why = busy_pause(wait)
+        if window is not None and not in_window(t_now() + pause, window):
             return False                         # khung sắp hết: dừng đợt, nhường làn kia
-        log(f"[claim] [{sent_n}/{tries}] faucet bận ({st} {detail}) — chờ {BUSY_PAUSE_SEC}s, "
+        if window is None and napped[0] + pause >= BUSY_BURST_WAIT:
+            return False                         # hẹn quá dài: để đợt kế, không giữ lượt agent
+        log(f"[claim] [{sent_n}/{tries}] faucet bận ({st} {detail}) — chờ {pause}s ({why}), "
             f"{'giữ nguyên nonce' if rec.get('nonce') else 'ký nonce mới'}")
-        sleep(BUSY_PAUSE_SEC)
-        napped[0] += BUSY_PAUSE_SEC
+        sleep(pause)
+        napped[0] += pause
         return True
 
     def busy_retry(wait, single):
         # Có khung: đợt kế ở đầu khung kế tiếp (20 phút một đợt). Không khung, hết đợt (tries > 1): nghỉ
         # BUSY_BURST_WAIT tính từ đầu đợt (giống máy nhà); một lần/lượt: như cũ.
         if window is not None:
-            return max(next_window_start(t_now(), window) - now_i, wait or 0)
-        return max(BUSY_BURST_WAIT, wait or 0) if tries > 1 else single
+            return max(next_window_start(t_now(), window) - now_i, napped[0] + (wait or 0))
+        return max(BUSY_BURST_WAIT, napped[0] + (wait or 0)) if tries > 1 else single
 
     sig_tries = 0
     while sig_tries < 2:
@@ -490,14 +505,14 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         if reason == "faucet_busy" and str(body.get("queue") or "") == "busy":
             # llms.txt 10/12: `queue: "busy"` = hàng đợi ở tầng edge/proxy đầy TRƯỚC khi tới faucet -> chưa ghi gì cho
             # nonce này: GIỮ nonce, chờ Retry-After rồi gửi lại ĐÚNG yêu cầu đã ký.
-            if again(st, "faucet_busy edge"):
+            if again(st, "faucet_busy edge", wait):
                 continue
             return done(f"busy-edge-keep-nonce:{st}",
                         retry=busy_retry(wait, max(60, wait) if wait is not None else BUSY_RETRY))
         if reason == "faucet_busy" and rec.get("queued") != nonce:
             # Kết quả cuối, không trả gì (nonce có thể đã bị ghi hỏng): nonce mới (lần gửi sau / lượt sau).
             rec["nonce"] = None
-            if again(st, "faucet_busy"):
+            if again(st, "faucet_busy", wait):
                 continue
             return done(f"busy-new-nonce:{st}",
                         retry=busy_retry(wait, max(60, wait) if wait is not None else BUSY_RETRY))
@@ -505,7 +520,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
                 st >= 500 or st == 0 or reason in ("indexer_unavailable", "retry_later", "grant_pending", "faucet_busy")):
             # (faucet_busy tới đây chỉ khi nonce này đã grant_pending: faucet đã giữ chỗ -> giữ nonce.)
             # Chưa có kết quả cuối -> GIỮ nonce (faucet hứa gửi lại cùng nonce không trả hai lần).
-            if again(st, reason or "lỗi máy chủ"):
+            if again(st, reason or "lỗi máy chủ", wait):
                 continue
             return done(f"retry:{st}:{reason}",
                         retry=busy_retry(wait, max(60, wait) if wait is not None
@@ -527,7 +542,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
             fl = nonce_floor(body)
             if fl:
                 rec["nonce_floor"] = max(fl, int(rec.get("nonce_floor") or 0))
-            if again(st, "nonce_reused"):
+            if again(st, "nonce_reused", wait):
                 continue
             return done(f"nonce-reused-new-nonce:{st}", retry=busy_retry(wait, max(60, wait or 0)))
         first = rec.get("refused_reason") != reason

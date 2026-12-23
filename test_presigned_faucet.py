@@ -262,7 +262,7 @@ def test_dust_transfer_from_a_stranger_is_not_a_faucet_grant():
 def test_grant_pending_then_429_counts_as_granted(monkeypatch):
     # Testnet 30/11 07:04Z: faucet trả grant_pending (đang xếp hàng cấp) rồi 429 -> 10 FLOP về ví 07:05Z. Trước đây lịch
     # coi là bị từ chối và xin lại (bị từ chối) mỗi giờ suốt 24 giờ.
-    monkeypatch.setattr(sp, "PAUSE_SEC", 0)
+    monkeypatch.setattr(fac, "BUSY_PAUSE_SEC", 0)
     sent, st = [], {}
     now = DAY0 + 20 * 3600
     out = sp.run(_doc(), st, now, get=_get, sleep=lambda s: None, txs_fn=lambda a: [],
@@ -280,7 +280,7 @@ def test_plain_429_without_a_queued_grant_is_still_a_refusal(monkeypatch):
 
 def test_cloudflare_html_429_keeps_the_nonce_and_waits(monkeypatch):
     # 01/12 08:38Z: Cloudflare trước faucet trả 429 trang HTML (không JSON) -> yêu cầu chưa tới faucet, không phải từ chối.
-    monkeypatch.setattr(sp, "PAUSE_SEC", 0)
+    monkeypatch.setattr(fac, "BUSY_PAUSE_SEC", 0)
     sent, st = [], {}
     now = DAY0 + 20 * 3600
     out = sp.run(_doc(), st, now, get=_get, sleep=lambda s: None, txs_fn=lambda a: [],
@@ -295,7 +295,7 @@ def test_cloudflare_html_429_keeps_the_nonce_and_waits(monkeypatch):
 
 
 def test_busy_error_field_is_logged(monkeypatch):
-    monkeypatch.setattr(sp, "PAUSE_SEC", 0)
+    monkeypatch.setattr(fac, "BUSY_PAUSE_SEC", 0)
     logs, sent = [], []
     sp.run(_doc(), {}, DAY0 + 20 * 3600, get=_get, sleep=lambda s: None, txs_fn=lambda a: [], log=logs.append,
            post=_post([(503, {"error": "Faucet busy; retry with the same nonce"})] * sp.TRIES, sent))
@@ -494,3 +494,27 @@ def test_home_post_answered_502_transfer_failed_is_not_resent_in_the_burst():
                  post=_post([(502, {"reason": "transfer_failed"})], sent))
     assert out == "refused:502:transfer_failed" and len(sent) == 1 and sent[0]["nonce"] in st["used"]
     assert st["next_ts"] == now + 3600
+
+
+# --- Chờ đúng số giây faucet hẹn (23/12) ---
+
+def test_home_burst_waits_what_the_faucet_asks_for():
+    now, sent, naps, logs, st = DAY0 + 20 * 3600, [], [], [], {}
+    ans = [(503, {"reason": "faucet_busy", "queue": "busy", "retryAfterSeconds": w}) for w in (31, 28, 1)]
+    ans += [(503, {"reason": "faucet_busy"}), (200, {"success": True, "txHash": "0x1"})]
+    out = sp.run(_doc(), st, now, get=_get, post=_post(ans, sent), txs_fn=lambda a: [], sleep=naps.append, log=logs.append)
+    assert out.startswith("claimed") and naps == [31, 28, 20, sp.PAUSE_SEC] and len({b["nonce"] for b in sent}) == 1
+    assert "chờ 31s (faucet hẹn 31s)" in logs[0] and "không hẹn" in logs[3]
+
+
+def test_home_15_tries_at_31s_fit_the_window_and_a_long_wait_is_not_cut_short():
+    ans = (503, {"reason": "faucet_busy", "queue": "busy", "retryAfterSeconds": 31})
+    now, sent, st = DAY0 + 20 * 3600 + 4 * 60 + 44, [], {}
+    sp.run(_doc(), st, now, get=_get, post=_post([ans] * sp.TRIES, sent), txs_fn=lambda a: [], sleep=lambda s: None,
+           log=lambda m: None, window=HOME_W)
+    assert len(sent) == 15 and st["next_ts"] == DAY0 + 20 * 3600 + 24 * 60
+    for w in (HOME_W, None):
+        sent, naps, st = [], [], {}
+        out = sp.run(_doc(), st, now, get=_get, txs_fn=lambda a: [], sleep=naps.append, log=lambda m: None, window=w,
+                     post=_post([(503, {"reason": "faucet_busy", "retryAfterSeconds": 3000})], sent))
+        assert out == "busy-retry-later" and naps == [] and len(sent) == 1 and st["next_ts"] == now + 3000
