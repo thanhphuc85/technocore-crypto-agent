@@ -53,10 +53,10 @@ TRANSIENT_WAIT = 900
 # nghỉ 1 giờ; 03/12 với 900 (nghỉ ~10 phút) -> 15 + 7 = 22 POST trong ~18 phút cũng bị 429. Mỗi lần 429 mất 1 giờ,
 # đắt hơn nhiều so với chờ thêm 10 phút. Cũng KHÔNG tăng TRIES quá 20: đã sát ngưỡng chặn.
 BUSY_WAIT = 1200
-# KHUNG GIỜ (chủ ví 13/12, xem flop_agent_claim.claim_window): máy nhà chỉ GỬI yêu cầu xin ở phút 4..14 của mỗi chu kỳ
-# 20 phút (UTC) — tác vụ chạy :04:29 / :24:29 / :44:29 -> đủ ~18 lần x ~29 giây; chữ ký sẵn :04/:24/:44Z (ký lại 14/12) luôn rơi vào khung
-# này. Làn Actions dùng phần còn lại (Variable FLOP_FAUCET_CLAIM_WINDOW=14-4). Biến môi trường cùng tên trên máy đổi được.
-HOME_WINDOW = "4-14"
+# KHUNG GIỜ (chủ ví 13/12, đổi 23/12, xem flop_agent_claim.claim_window): máy nhà chỉ GỬI yêu cầu xin ở phút 1..11 của mỗi chu kỳ
+# 20 phút (UTC) — tác vụ phải chạy ở :01:29 / :21:29 / :41:29 mới đủ ~18 lần x ~29 giây (chạy :04:29 chỉ ~12); chữ ký sẵn :04/:24/:44Z (ký lại 14/12) luôn rơi vào khung
+# này. Làn Actions dùng phần còn lại (Variable FLOP_FAUCET_CLAIM_WINDOW=9-1). Biến môi trường cùng tên trên máy đổi được.
+HOME_WINDOW = "1-11"
 STALE_SLOT_SEC = 6 * 3600          # khung đã quá giờ lâu hơn chừng này thì bỏ qua (dùng khung mới hơn)
 # Cloudflare trước faucet chặn theo IP (429 trang HTML, "error code: 1015") khi gửi dày: KHÔNG phải faucet từ chối
 # (yêu cầu chưa tới faucet) -> giữ nguyên nonce, nghỉ chừng này rồi thử lại. Testnet 01/12 08:38Z: faucet trả 503
