@@ -640,3 +640,42 @@ def test_answer_note_hides_the_receipt_and_stays_on_one_line():
     note = fac.answer_note({"reason": "x", "error": "receipt rcpt-SECRET\nnot found " + "y" * 300}, "rcpt-SECRET")
     assert "SECRET" not in note and "\n" not in note and len(note) <= 120
     assert fac.answer_note(None) == fac.answer_note({}) == "không kèm lý do"
+
+
+# --- Chờ đúng số giây faucet hẹn giữa hai lần gửi (chủ ví 23/12) ---
+
+def _busy(wait_body=None, header=None, queue="busy"):
+    body = {"reason": "faucet_busy", "queue": queue}
+    if wait_body is not None:
+        body["retryAfterSeconds"] = wait_body
+    return (503, body, {"Retry-After": header} if header is not None else None)
+
+
+def test_busy_pause_follows_the_faucet_with_a_floor():
+    assert fac.busy_pause(None)[0] == 30 and fac.busy_pause(31)[0] == 31 and fac.busy_pause(90)[0] == 90
+    assert fac.busy_pause(1)[0] == fac.busy_pause(0)[0] == fac.BUSY_PAUSE_MIN == 20
+    assert "hẹn 1s" in fac.busy_pause(1)[1] and "không hẹn" in fac.busy_pause(None)[1]
+
+
+def test_burst_waits_what_each_answer_asks_for(monkeypatch):
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "15")
+    slept, logs, sent = [], [], []
+    ans = [_busy(28), _busy(header="33"), _busy(1), _busy(), _busy(queue="full", wait_body=45),
+           (503, {"reason": "indexer_unavailable", "retryAfterSeconds": 40}, None),
+           (200, {"success": True, "amount": 10, "txHash": "0x1"}, None)]
+    _, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post(ans, sent), sleep=slept.append, log=logs.append)
+    assert out == "claimed" and slept == [28, 33, 20, 30, 45, 40] and len(sent) == 7
+    assert "chờ 28s (faucet hẹn 28s)" in logs[0] and "tối thiểu 20s" in logs[2] and "không hẹn" in logs[3]
+
+
+def test_long_wait_ends_the_burst_and_is_honoured_next_time(monkeypatch):
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "15")
+    slept, sent = [], []
+    rec, _, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([_busy(30), _busy(3000)], sent),
+                             sleep=slept.append, log=lambda m: None)
+    assert slept == [30] and len(sent) == 2 and rec["next_ts"] == int(NOW) + 3030
+    w, t0 = fac.claim_window("14-4"), 1_797_984_000 + 14 * 60                # 14 phút sau đầu chu kỳ: khung còn 10 phút
+    slept, sent = [], []
+    rec, _, _ = fac.run_step({}, KEY, ADDR, t0, _get(), _post([_busy(240)] * 15, sent), window=w,
+                             sleep=slept.append, log=lambda m: None)
+    assert slept == [240] * (len(sent) - 1) and 1 < len(sent) < 4 and rec["next_ts"] >= t0 + sum(slept) + 240

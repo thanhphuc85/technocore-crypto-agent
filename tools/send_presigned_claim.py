@@ -9,7 +9,7 @@ Không cần seed. Mỗi lần chạy (Task Scheduler mỗi 30 phút):
    (faucet tự quyết).
 3. Faucet phải báo đúng testnet + genesis và đang mở (/chain, /limits); không thì hẹn 30 phút.
 4. Gửi chữ ký: nonce đang dở (lần trước lỗi tạm thời) dùng LẠI — faucet hứa cùng nonce không trả hai lần; không có thì
-   lấy khung đã tới giờ gần nhất chưa dùng, nonce CAO HƠN mọi nonce đã dùng. Faucet bận / 5xx -> thử lại mỗi 30 giây,
+   lấy khung đã tới giờ gần nhất chưa dùng, nonce CAO HƠN mọi nonce đã dùng. Faucet bận / 5xx -> chờ đúng số giây faucet hẹn (không hẹn: 30) rồi thử lại,
    tối đa 15 lần (~7 phút), giữ nonce; vẫn bận -> nghỉ ~20 phút rồi đợt sau. Kết quả cuối: cấp -> hẹn 24 giờ; từ chối
    -> bỏ nonce đó, hẹn đúng giờ faucet báo (không báo: 1 giờ với `transfer_failed`, 30 phút với `agent_spend_missing`,
    429 -> 1 giờ, nonce từng bị bận -> ~20 phút rồi dùng khung kế tiếp, còn lại 6 giờ).
@@ -44,7 +44,7 @@ from claim_faucet import UA, http_get, http_post  # noqa: E402
 DEFAULT_FILE = Path(os.environ.get("USERPROFILE") or Path.home()) / ".flop-faucet" / "faucet_presigned.json"
 EXPLORER = "https://testnet.flopscan.io"
 TRIES = 15
-PAUSE_SEC = 30                     # chủ ví chọn 23/12: 15 lần cách 30 giây (~7 phút), đợt mỗi 20 phút (khung giờ)
+PAUSE_SEC = fac.BUSY_PAUSE_SEC     # 30, khi faucet không hẹn giờ; chủ ví chọn 23/12: 15 lần cách 30 giây (~7 phút), đợt mỗi 20 phút (khung giờ)
 CLOSED_WAIT = 1800
 TRANSIENT_WAIT = 900
 # Faucet vẫn bận sau một đợt TRIES x PAUSE_SEC (~7 phút): hẹn lại 20 phút tính từ ĐẦU đợt (chủ ví chọn 13/12 tối;
@@ -315,6 +315,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         return "window-wait"                              # ngoài khung máy nhà (làn Actions đang xin)
     state["pending"] = c["nonce"]
     queued = False
+    last_wait = 0                                       # số giây faucet hẹn ở lần bận cuối
     slept = 0                                           # giây đã ngủ trong lượt (giờ thật = now + slept)
     for i in range(TRIES):
         try:
@@ -357,12 +358,16 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             state["last_refusal"] = "429:edge-rate-limit"
             return "edge-rate-limited:429"
         if reason not in fac.FINAL_FAILURES and (st >= 500 or st == 0 or reason in ("retry_later", "indexer_unavailable", "grant_pending", "faucet_busy")):
-            log(f"[{i + 1}/{TRIES}] faucet bận ({st} {detail}) — chờ {PAUSE_SEC}s, giữ nguyên nonce")
+            pause, why = fac.busy_pause(wait)             # chủ ví 23/12: theo đúng số giây faucet hẹn
+            log(f"[{i + 1}/{TRIES}] faucet bận ({st} {detail}) — chờ {pause}s ({why}), giữ nguyên nonce")
+            last_wait = wait or 0
             if i < TRIES - 1:
-                if window is not None and not fac.in_window(now + slept + PAUSE_SEC, window):
+                if window is not None and not fac.in_window(now + slept + pause, window):
                     break                                 # khung sắp hết: dừng đợt, nhường làn Actions
-                sleep(PAUSE_SEC)
-                slept += PAUSE_SEC
+                if window is None and slept + pause >= BUSY_WAIT:
+                    break                                 # hẹn quá dài: để đợt kế
+                sleep(pause)
+                slept += pause
             continue
         if st == 409 and reason == "nonce_reused" and not queued:
             # Làn Actions đã dùng nonce cao hơn (cùng tài khoản): KHÔNG phải bị từ chối. Bỏ nonce này, nhớ mốc faucet báo,
@@ -396,7 +401,8 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         state["last_refusal"] = f"{st}:{reason}"
         return f"refused:{st}:{reason}"
     # vẫn bận sau cả đợt: lượt lịch sau thử lại CÙNG nonce — có khung: đầu khung kế tiếp; không: BUSY_WAIT từ đầu đợt
-    state["next_ts"] = fac.next_window_start(now + slept, window) if window is not None else now + BUSY_WAIT
+    nxt = fac.next_window_start(now + slept, window) if window is not None else now + BUSY_WAIT
+    state["next_ts"] = max(nxt, now + slept + last_wait)    # không gửi sớm hơn giờ faucet hẹn
     return "busy-retry-later"
 
 
