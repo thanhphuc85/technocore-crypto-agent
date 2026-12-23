@@ -10,7 +10,7 @@ Không cần seed. Mỗi lần chạy (Task Scheduler mỗi 30 phút):
 3. Faucet phải báo đúng testnet + genesis và đang mở (/chain, /limits); không thì hẹn 30 phút.
 4. Gửi chữ ký: nonce đang dở (lần trước lỗi tạm thời) dùng LẠI — faucet hứa cùng nonce không trả hai lần; không có thì
    lấy khung đã tới giờ gần nhất chưa dùng, nonce CAO HƠN mọi nonce đã dùng. Faucet bận / 5xx -> chờ đúng số giây faucet hẹn (tối thiểu 20) rồi thử lại,
-   tối đa 20 lần (~9 phút), giữ nonce; vẫn bận -> nghỉ ~20 phút rồi đợt sau. Kết quả cuối: cấp -> hẹn 24 giờ; từ chối
+   tới hết khung giờ của máy nhà, giữ nonce; vẫn bận -> làn Actions gửi tiếp, tới khung sau gửi lại. Kết quả cuối: cấp -> hẹn 24 giờ; từ chối
    -> bỏ nonce đó, hẹn đúng giờ faucet báo (không báo: 1 giờ với `transfer_failed`, 30 phút với `agent_spend_missing`,
    429 -> 1 giờ, nonce từng bị bận -> ~20 phút rồi dùng khung kế tiếp, còn lại 6 giờ).
    Không bao giờ gõ lặp khi bị từ chối (hướng dẫn chính thức: "Never retry a refusal in a loop").
@@ -43,20 +43,19 @@ from claim_faucet import UA, http_get, http_post  # noqa: E402
 
 DEFAULT_FILE = Path(os.environ.get("USERPROFILE") or Path.home()) / ".flop-faucet" / "faucet_presigned.json"
 EXPLORER = "https://testnet.flopscan.io"
-TRIES = fac.BUSY_TRIES_MAX         # 20
-PAUSE_SEC = fac.BUSY_PAUSE_SEC     # 20 = nghỉ khi faucet không hẹn; có hẹn thì chờ đúng giờ hẹn (23/12), đợt mỗi 20 phút (khung giờ)
+TRIES = fac.BUSY_TRIES_MAX         # 40 = chốt an toàn; khung giờ hết trước (~16 lần)
+PAUSE_SEC = fac.BUSY_PAUSE_SEC     # 20 = nghỉ khi faucet không hẹn; có hẹn thì chờ đúng giờ hẹn (23/12)
 CLOSED_WAIT = 1800
 TRANSIENT_WAIT = 900
-# Faucet vẫn bận sau một đợt TRIES x PAUSE_SEC (~7 phút): hẹn lại 20 phút tính từ ĐẦU đợt (chủ ví chọn 13/12 tối;
-# = 20 POST / 20 phút, sát mức 22 POST / 18 phút từng bị chặn bên dưới: bị 429 lại thì quay về 15 lần).
-# KHÔNG rút ngắn: 02/12 thử 300 (gửi liên tục nhịp 20 giây) -> 32 POST trong ~15 phút thì Cloudflare 429 và bắt
+# KHÔNG có khung giờ mà faucet vẫn bận sau cả đợt: hẹn lại BUSY_WAIT tính từ ĐẦU đợt. Có khung (mặc định): gửi tới hết khung.
+# KHÔNG để riêng máy nhà gửi suốt: 02/12 thử 300 (gửi liên tục nhịp 20 giây) -> 32 POST trong ~15 phút thì Cloudflare 429 và bắt
 # nghỉ 1 giờ; 03/12 với 900 (nghỉ ~10 phút) -> 15 + 7 = 22 POST trong ~18 phút cũng bị 429. Mỗi lần 429 mất 1 giờ,
-# đắt hơn nhiều so với chờ thêm 10 phút. Cũng KHÔNG tăng TRIES quá 20: đã sát ngưỡng chặn.
+# đắt hơn nhiều so với chờ thêm 10 phút. Vì vậy xin liên tục bằng cách NỐI CA với làn Actions.
 BUSY_WAIT = 1200
-# KHUNG GIỜ (chủ ví 13/12, xem flop_agent_claim.claim_window): máy nhà chỉ GỬI yêu cầu xin ở phút 4..14 của mỗi chu kỳ
-# 20 phút (UTC) — tác vụ chạy :04:29 / :24:29 / :44:29 -> đủ ~18 lần x ~29 giây; chữ ký sẵn :04/:24/:44Z (ký lại 14/12) luôn rơi vào khung
-# này. Làn Actions dùng phần còn lại (Variable FLOP_FAUCET_CLAIM_WINDOW=14-4). Biến môi trường cùng tên trên máy đổi được.
-HOME_WINDOW = "4-14"
+# KHUNG GIỜ (chủ ví 13/12, nối ca từ 23/12, xem flop_agent_claim.claim_window): máy nhà chỉ GỬI yêu cầu xin ở phút 4..13 của mỗi chu kỳ
+# 20 phút (UTC) — tác vụ chạy :04:29 / :24:29 / :44:29 -> ~16 lần x ~29 giây; chữ ký sẵn :04/:24/:44Z (ký lại 14/12) luôn rơi vào khung
+# này. Làn Actions dùng phần còn lại (Variable FLOP_FAUCET_CLAIM_WINDOW=12-5). Biến môi trường cùng tên trên máy đổi được.
+HOME_WINDOW = "4-13"
 STALE_SLOT_SEC = 6 * 3600          # khung đã quá giờ lâu hơn chừng này thì bỏ qua (dùng khung mới hơn)
 # Cloudflare trước faucet chặn theo IP (429 trang HTML, "error code: 1015") khi gửi dày: KHÔNG phải faucet từ chối
 # (yêu cầu chưa tới faucet) -> giữ nguyên nonce, nghỉ chừng này rồi thử lại. Testnet 01/12 08:38Z: faucet trả 503
@@ -66,7 +65,7 @@ EDGE_LIMIT_WAIT = 900
 # Giờ hẹn sau khi bị Cloudflare chặn tính từ LÚC BỊ CHẶN (đầu lượt + các lần nghỉ đã ngủ) cộng biên này. 02/12: chặn lúc
 # 10:44:55Z (Retry-After 1 giờ) nhưng hẹn tính từ đầu lượt 10:44:30 -> 11:44:31 gửi sớm 24 giây, lại bị 429.
 EDGE_MARGIN_SEC = 60
-# Faucet bận: GIỮ nonce, đợt tối đa 20 lần theo giờ faucet hẹn, mỗi 20 phút một đợt (chủ ví chọn 23/12; testnet 07/12 bận ~3,5 giờ rồi
+# Faucet bận: GIỮ nonce, gửi theo giờ faucet hẹn tới hết khung (chủ ví chọn 23/12; testnet 07/12 bận ~3,5 giờ rồi
 # nhận được bằng CÙNG nonce). Hướng dẫn chính thức (llms.txt 08/12) nói faucet_busy có thể "record its nonce as
 # failed" -> nếu gửi lại nonce đó bị từ chối hẳn (4xx không kèm giờ chờ) thì KHÔNG nghỉ 6 giờ: nghỉ BUSY_WAIT rồi
 # dùng khung kế tiếp (nonce cao hơn). "`transfer_failed` is final and unpaid: sign a higher nonce" -> 1 giờ.

@@ -401,9 +401,8 @@ def test_long_retry_after_defers_to_the_next_scheduled_run():
     assert out == "async-pending" and st["next_ts"] == now + 600 and st["receipt"] == "r"
 
 
-def test_busy_cadence_20_tries_20s_every_20min():
-    # chủ ví 23/12: đợt 20 lần, không hẹn thì cách 20 giây, mỗi 20 phút một đợt; đợt phải xong trước giờ đợt kế
-    assert (sp.TRIES, sp.PAUSE_SEC, sp.BUSY_WAIT) == (20, 20, 1200)
+def test_busy_limits_without_a_window():
+    assert (sp.TRIES, sp.PAUSE_SEC, sp.BUSY_WAIT) == (40, 20, 1200)
     assert (sp.TRIES - 1) * sp.PAUSE_SEC < sp.BUSY_WAIT
 
 
@@ -413,12 +412,27 @@ HOME_W = fac.claim_window(sp.HOME_WINDOW)
 
 
 def test_home_window_matches_task_schedule_and_presigned_slots():
-    assert HOME_W == (240, 840)
+    assert HOME_W == (240, 780)
     for h in range(24):                                        # chữ ký HH:05Z và lượt :04:29 / :24:29 / :44:29
         assert fac.in_window(DAY0 + h * 3600 + 5 * 60, HOME_W)
         assert fac.in_window(DAY0 + h * 3600 + 4 * 60 + 29, HOME_W)
-    # đợt TRIES lần x PAUSE_SEC bắt đầu :04:29 xong trước khi hết khung (phút 14)
-    assert fac.in_window(DAY0 + 4 * 60 + 29 + (sp.TRIES - 1) * sp.PAUSE_SEC, HOME_W)
+
+
+def test_two_lanes_hand_over_without_a_long_gap_or_a_heavy_ip():
+    """Xin liên tục (chủ ví 23/12): nối ca máy nhà -> Actions -> máy nhà; không làn nào bị chốt TRIES cắt giữa khung."""
+    gh = fac.claim_window("12-5")
+
+    def lane(w, start, ask):
+        t, out = start, []
+        while fac.in_window(t, w):
+            out.append(t)
+            t += fac.busy_pause(ask)[0] + 1
+        return out
+    for ask in (21, 29, 36):
+        home, act = lane(HOME_W, DAY0 + 4 * 60 + 44, ask), lane(gh, DAY0 + 12 * 60 + 45, ask)
+        both = home + act + [DAY0 + 24 * 60 + 44]
+        assert both == sorted(both) and max(b - a for a, b in zip(both, both[1:])) <= 90
+        assert len(home) <= 22 and max(len(home), len(act)) < sp.TRIES
 
 
 def test_home_outside_window_sends_nothing():
@@ -431,10 +445,10 @@ def test_home_outside_window_sends_nothing():
 
 def test_home_burst_stops_at_window_end_then_next_window():
     sent, naps, st = [], [], {}
-    now = DAY0 + 20 * 3600 + 11 * 60                           # phút 11: còn 3 phút khung
+    now = DAY0 + 20 * 3600 + 11 * 60                           # phút 11: còn 2 phút khung
     out = sp.run(_doc(), st, now, get=_get, post=_post([(503, {"reason": "faucet_busy"})] * sp.TRIES, sent),
                  txs_fn=lambda a: [], sleep=naps.append, log=lambda m: None, window=HOME_W)
-    n = sum(1 for k in range(sp.TRIES) if fac.in_window(now + k * sp.PAUSE_SEC, HOME_W))
+    n = sum(1 for k in range(10) if fac.in_window(now + k * sp.PAUSE_SEC, HOME_W))
     assert 1 < n < sp.TRIES
     assert out == "busy-retry-later" and len(sent) == n and st["pending"] == sent[0]["nonce"]
     assert st["next_ts"] == DAY0 + 20 * 3600 + 20 * 60 + 240
@@ -512,7 +526,7 @@ def test_home_burst_fits_the_window_and_a_long_wait_is_not_cut_short():
     now, sent, st = DAY0 + 20 * 3600 + 4 * 60 + 44, [], {}
     sp.run(_doc(), st, now, get=_get, post=_post([ans] * sp.TRIES, sent), txs_fn=lambda a: [], sleep=lambda s: None,
            log=lambda m: None, window=HOME_W)
-    assert len(sent) >= 17 and st["next_ts"] == DAY0 + 20 * 3600 + 24 * 60
+    assert len(sent) >= 14 and st["next_ts"] == DAY0 + 20 * 3600 + 24 * 60
     for w in (HOME_W, None):
         sent, naps, st = [], [], {}
         out = sp.run(_doc(), st, now, get=_get, txs_fn=lambda a: [], sleep=naps.append, log=lambda m: None, window=w,
@@ -541,7 +555,7 @@ def test_home_waits_for_the_queue_to_open_and_does_not_count_the_checks():
                  sleep=naps.append, log=logs.append, window=HOME_W,
                  post=_post([(503, {"reason": "faucet_busy", "queue": "busy"}), (200, {"success": True, "txHash": "0x1"})], sent))
     assert out.startswith("claimed") and len(sent) == 2 and naps == [10, 10, sp.PAUSE_SEC, 10]
-    assert any("[1/20]" in m for m in logs) and sum("mở lại" in m for m in logs) == 2
+    assert any(f"[1/{sp.TRIES}]" in m for m in logs) and sum("mở lại" in m for m in logs) == 2
 
 
 def test_home_closed_all_window_sends_nothing_and_frees_the_signature():
