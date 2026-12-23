@@ -103,7 +103,7 @@ def test_unknown_5xx_retries_every_20s_bounded_then_keeps_the_same_nonce():
                  txs_fn=lambda a: [], sleep=naps.append, log=lambda m: None)
     assert out == "busy-retry-later" and len(sent) == sp.TRIES and naps == [sp.PAUSE_SEC] * (sp.TRIES - 1)
     assert len({b["nonce"] for b in sent}) == 1 and st["pending"] == sent[0]["nonce"]
-    assert st["next_ts"] == now + sum(naps) + sp.PAUSE_SEC
+    assert st["next_ts"] == now + sp.BUSY_WAIT
     sent2 = []                                                  # lượt lịch sau: CÙNG nonce dù đã có khung mới hơn
     sp.run(_doc(), st, now + 3700, get=_get, post=_post([(200, {"success": True, "txHash": "0x1"})], sent2),
            txs_fn=lambda a: [])
@@ -117,7 +117,7 @@ def test_busy_faucet_retries_every_20s_bounded_then_keeps_the_same_nonce():
                  txs_fn=lambda a: [], sleep=naps.append, log=lambda m: None)
     assert out == "busy-retry-later" and len(sent) == sp.TRIES and naps == [sp.PAUSE_SEC] * (sp.TRIES - 1)
     assert len({b["nonce"] for b in sent}) == 1 and st["pending"] == sent[0]["nonce"]
-    assert st["next_ts"] == now + sum(naps) + sp.PAUSE_SEC
+    assert st["next_ts"] == now + sp.BUSY_WAIT
     sent2 = []                                                  # đợt sau: CÙNG nonce dù đã có khung mới hơn
     out2 = sp.run(_doc(), st, now + 3700, get=_get, post=_post([(200, {"success": True, "txHash": "0x1"})], sent2),
                   txs_fn=lambda a: [])
@@ -401,49 +401,15 @@ def test_long_retry_after_defers_to_the_next_scheduled_run():
     assert out == "async-pending" and st["next_ts"] == now + 600 and st["receipt"] == "r"
 
 
-def test_continuous_run_fits_the_scheduled_task():
-    # tác vụ mỗi 5 phút, dừng sau 25 phút: lượt xong ngay trước lần chạy thứ 3 và còn giờ hỏi biên nhận
-    assert 0 < 900 - sp.RUN_SEC <= 60 and sp.RUN_SEC + sp.POLL_TRIES * sp.POLL_MAX_SEC < 25 * 60
-    assert fac.claim_window(sp.HOME_WINDOW) is None
-
-
-def test_home_sends_back_to_back_runs_and_never_before_the_asked_wait():
-    """Hai lượt lịch liên tiếp: giữa hai lần gửi bất kỳ >= giờ faucet hẹn và không có khoảng nghỉ dài."""
-    for ask in (21, 29, 36):
-        t, st, at = [0.0], {}, []
-
-        def post(url, body, t=t, at=at, ask=ask):
-            at.append(t[0])
-            t[0] += .5
-            return 503, {"reason": "faucet_busy", "queue": "busy", "retryAfterSeconds": ask}, {}
-
-        def nap(sec, t=t):
-            t[0] += sec
-        for k in range(2):
-            t[0] = DAY0 + 20 * 3600 + 4 * 60 + 30 + k * 900
-            assert int(st.get("next_ts") or 0) - t[0] <= sp.NEAR_SEC
-            t[0] = max(t[0], int(st.get("next_ts") or 0))
-            out = sp.run(_doc(), st, t[0], get=_get, post=post, txs_fn=lambda a: [], sleep=nap, log=lambda m: None, clock=lambda t=t: t[0])
-            assert out == "busy-retry-later" and st["pending"]
-        gaps = [b - a for a, b in zip(at, at[1:])]
-        assert min(gaps) >= ask and max(gaps) <= 90 and len(at) >= 2 * (sp.RUN_SEC // (ask + 2))
-
-
-def test_main_waits_for_a_near_due_time_instead_of_skipping_the_run(monkeypatch, tmp_path):
-    f = tmp_path / "p.json"
-    f.write_text(json.dumps(_doc()), encoding="utf-8")
-    for left, slept in ((40, True), (400, False), (-5, False)):
-        (tmp_path / "p_state.json").write_text(json.dumps({"next_ts": 1000 + left}), encoding="utf-8")
-        naps = []
-        monkeypatch.setattr(sp.time, "time", lambda: 1000.0)
-        monkeypatch.setattr(sp.time, "sleep", naps.append)
-        monkeypatch.setattr(sp, "run", lambda *a, **k: "x")
-        assert sp.main(["--file", str(f)]) == 0 and bool(naps) is slept
+def test_busy_cadence_20_tries_20s_every_20min():
+    # chủ ví 23/12: đợt 20 lần, không hẹn thì cách 20 giây, mỗi 20 phút một đợt; đợt phải xong trước giờ đợt kế
+    assert (sp.TRIES, sp.PAUSE_SEC, sp.BUSY_WAIT) == (20, 20, 1200)
+    assert (sp.TRIES - 1) * sp.PAUSE_SEC < sp.BUSY_WAIT
 
 
 # --- Khung giờ máy nhà (13/12) + 409 nonce_reused (làn Actions đã dùng nonce cao hơn) ---
 
-HOME_W = fac.claim_window("4-14")                             # chia khung vẫn dùng được qua biến môi trường
+HOME_W = fac.claim_window(sp.HOME_WINDOW)
 
 
 def test_home_window_matches_task_schedule_and_presigned_slots():
@@ -451,8 +417,8 @@ def test_home_window_matches_task_schedule_and_presigned_slots():
     for h in range(24):                                        # chữ ký HH:05Z và lượt :04:29 / :24:29 / :44:29
         assert fac.in_window(DAY0 + h * 3600 + 5 * 60, HOME_W)
         assert fac.in_window(DAY0 + h * 3600 + 4 * 60 + 29, HOME_W)
-    # 20 lần x PAUSE_SEC bắt đầu :04:29 xong trước khi hết khung (phút 14)
-    assert fac.in_window(DAY0 + 4 * 60 + 29 + 19 * sp.PAUSE_SEC, HOME_W)
+    # đợt TRIES lần x PAUSE_SEC bắt đầu :04:29 xong trước khi hết khung (phút 14)
+    assert fac.in_window(DAY0 + 4 * 60 + 29 + (sp.TRIES - 1) * sp.PAUSE_SEC, HOME_W)
 
 
 def test_home_outside_window_sends_nothing():
@@ -468,7 +434,7 @@ def test_home_burst_stops_at_window_end_then_next_window():
     now = DAY0 + 20 * 3600 + 11 * 60                           # phút 11: còn 3 phút khung
     out = sp.run(_doc(), st, now, get=_get, post=_post([(503, {"reason": "faucet_busy"})] * sp.TRIES, sent),
                  txs_fn=lambda a: [], sleep=naps.append, log=lambda m: None, window=HOME_W)
-    n = sum(1 for k in range(12) if fac.in_window(now + k * sp.PAUSE_SEC, HOME_W))
+    n = sum(1 for k in range(sp.TRIES) if fac.in_window(now + k * sp.PAUSE_SEC, HOME_W))
     assert 1 < n < sp.TRIES
     assert out == "busy-retry-later" and len(sent) == n and st["pending"] == sent[0]["nonce"]
     assert st["next_ts"] == DAY0 + 20 * 3600 + 20 * 60 + 240
@@ -575,7 +541,7 @@ def test_home_waits_for_the_queue_to_open_and_does_not_count_the_checks():
                  sleep=naps.append, log=logs.append, window=HOME_W,
                  post=_post([(503, {"reason": "faucet_busy", "queue": "busy"}), (200, {"success": True, "txHash": "0x1"})], sent))
     assert out.startswith("claimed") and len(sent) == 2 and naps == [10, 10, sp.PAUSE_SEC, 10]
-    assert any(f"[1/{sp.TRIES}]" in m for m in logs) and sum("mở lại" in m for m in logs) == 2
+    assert any("[1/20]" in m for m in logs) and sum("mở lại" in m for m in logs) == 2
 
 
 def test_home_closed_all_window_sends_nothing_and_frees_the_signature():
