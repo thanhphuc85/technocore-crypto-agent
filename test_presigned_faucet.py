@@ -402,7 +402,7 @@ def test_long_retry_after_defers_to_the_next_scheduled_run():
 
 
 def test_busy_cadence_20_tries_20s_every_20min():
-    # chủ ví 23/12: đợt 20 lần cách 20 giây, mỗi 20 phút một đợt; đợt phải xong trước giờ đợt kế
+    # chủ ví 23/12: đợt 20 lần, không hẹn thì cách 20 giây, mỗi 20 phút một đợt; đợt phải xong trước giờ đợt kế
     assert (sp.TRIES, sp.PAUSE_SEC, sp.BUSY_WAIT) == (20, 20, 1200)
     assert (sp.TRIES - 1) * sp.PAUSE_SEC < sp.BUSY_WAIT
 
@@ -496,23 +496,23 @@ def test_home_post_answered_502_transfer_failed_is_not_resent_in_the_burst():
     assert st["next_ts"] == now + 3600
 
 
-# --- Nhịp 20 giây; hẹn trên 60 giây thì chờ đúng hẹn (23/12) ---
+# --- Chờ đúng số giây faucet hẹn, tối thiểu 20 (23/12) ---
 
-def test_home_burst_keeps_its_pace_and_logs_the_asked_wait():
+def test_home_burst_waits_what_the_faucet_asks():
     now, sent, naps, logs, st = DAY0 + 20 * 3600, [], [], [], {}
     ans = [(503, {"reason": "faucet_busy", "queue": "busy", "retryAfterSeconds": w}) for w in (31, 28, 1)]
     ans += [(503, {"reason": "faucet_busy"}), (200, {"success": True, "txHash": "0x1"})]
     out = sp.run(_doc(), st, now, get=_get, post=_post(ans, sent), txs_fn=lambda a: [], sleep=naps.append, log=logs.append)
-    assert out.startswith("claimed") and naps == [sp.PAUSE_SEC] * 4 and len({b["nonce"] for b in sent}) == 1
-    assert "chờ 20s (faucet hẹn 31s)" in logs[0] and "không hẹn" in logs[3]
+    assert out.startswith("claimed") and naps == [31, 28, 20, sp.PAUSE_SEC] and len({b["nonce"] for b in sent}) == 1
+    assert "chờ 31s (faucet hẹn 31s)" in logs[0] and "không hẹn" in logs[3]
 
 
-def test_home_20_tries_fit_the_window_and_a_long_wait_is_not_cut_short():
+def test_home_burst_fits_the_window_and_a_long_wait_is_not_cut_short():
     ans = (503, {"reason": "faucet_busy", "queue": "busy", "retryAfterSeconds": 31})
     now, sent, st = DAY0 + 20 * 3600 + 4 * 60 + 44, [], {}
     sp.run(_doc(), st, now, get=_get, post=_post([ans] * sp.TRIES, sent), txs_fn=lambda a: [], sleep=lambda s: None,
            log=lambda m: None, window=HOME_W)
-    assert len(sent) == 20 and st["next_ts"] == DAY0 + 20 * 3600 + 24 * 60
+    assert len(sent) >= 17 and st["next_ts"] == DAY0 + 20 * 3600 + 24 * 60
     for w in (HOME_W, None):
         sent, naps, st = [], [], {}
         out = sp.run(_doc(), st, now, get=_get, txs_fn=lambda a: [], sleep=naps.append, log=lambda m: None, window=w,

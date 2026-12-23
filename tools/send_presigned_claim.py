@@ -9,8 +9,8 @@ Không cần seed. Mỗi lần chạy (Task Scheduler mỗi 30 phút):
    (faucet tự quyết).
 3. Faucet phải báo đúng testnet + genesis và đang mở (/chain, /limits); không thì hẹn 30 phút.
 4. Gửi chữ ký: nonce đang dở (lần trước lỗi tạm thời) dùng LẠI — faucet hứa cùng nonce không trả hai lần; không có thì
-   lấy khung đã tới giờ gần nhất chưa dùng, nonce CAO HƠN mọi nonce đã dùng. Faucet bận / 5xx -> thử lại mỗi 20 giây (faucet hẹn trên 60 giây: chờ đúng hẹn),
-   tối đa 20 lần (~7 phút), giữ nonce; vẫn bận -> nghỉ ~20 phút rồi đợt sau. Kết quả cuối: cấp -> hẹn 24 giờ; từ chối
+   lấy khung đã tới giờ gần nhất chưa dùng, nonce CAO HƠN mọi nonce đã dùng. Faucet bận / 5xx -> chờ đúng số giây faucet hẹn (tối thiểu 20) rồi thử lại,
+   tối đa 20 lần (~9 phút), giữ nonce; vẫn bận -> nghỉ ~20 phút rồi đợt sau. Kết quả cuối: cấp -> hẹn 24 giờ; từ chối
    -> bỏ nonce đó, hẹn đúng giờ faucet báo (không báo: 1 giờ với `transfer_failed`, 30 phút với `agent_spend_missing`,
    429 -> 1 giờ, nonce từng bị bận -> ~20 phút rồi dùng khung kế tiếp, còn lại 6 giờ).
    Không bao giờ gõ lặp khi bị từ chối (hướng dẫn chính thức: "Never retry a refusal in a loop").
@@ -44,7 +44,7 @@ from claim_faucet import UA, http_get, http_post  # noqa: E402
 DEFAULT_FILE = Path(os.environ.get("USERPROFILE") or Path.home()) / ".flop-faucet" / "faucet_presigned.json"
 EXPLORER = "https://testnet.flopscan.io"
 TRIES = fac.BUSY_TRIES_MAX         # 20
-PAUSE_SEC = fac.BUSY_PAUSE_SEC     # 20; chủ ví chọn 23/12: 20 lần cách 20 giây (~7 phút), đợt mỗi 20 phút (khung giờ)
+PAUSE_SEC = fac.BUSY_PAUSE_SEC     # 20 = nghỉ khi faucet không hẹn; có hẹn thì chờ đúng giờ hẹn (23/12), đợt mỗi 20 phút (khung giờ)
 CLOSED_WAIT = 1800
 TRANSIENT_WAIT = 900
 # Faucet vẫn bận sau một đợt TRIES x PAUSE_SEC (~7 phút): hẹn lại 20 phút tính từ ĐẦU đợt (chủ ví chọn 13/12 tối;
@@ -54,19 +54,19 @@ TRANSIENT_WAIT = 900
 # đắt hơn nhiều so với chờ thêm 10 phút. Cũng KHÔNG tăng TRIES quá 20: đã sát ngưỡng chặn.
 BUSY_WAIT = 1200
 # KHUNG GIỜ (chủ ví 13/12, xem flop_agent_claim.claim_window): máy nhà chỉ GỬI yêu cầu xin ở phút 4..14 của mỗi chu kỳ
-# 20 phút (UTC) — tác vụ chạy :04:29 / :24:29 / :44:29 -> đủ 20 lần x 20 giây; chữ ký sẵn :04/:24/:44Z (ký lại 14/12) luôn rơi vào khung
+# 20 phút (UTC) — tác vụ chạy :04:29 / :24:29 / :44:29 -> đủ ~18 lần x ~29 giây; chữ ký sẵn :04/:24/:44Z (ký lại 14/12) luôn rơi vào khung
 # này. Làn Actions dùng phần còn lại (Variable FLOP_FAUCET_CLAIM_WINDOW=14-4). Biến môi trường cùng tên trên máy đổi được.
 HOME_WINDOW = "4-14"
 STALE_SLOT_SEC = 6 * 3600          # khung đã quá giờ lâu hơn chừng này thì bỏ qua (dùng khung mới hơn)
 # Cloudflare trước faucet chặn theo IP (429 trang HTML, "error code: 1015") khi gửi dày: KHÔNG phải faucet từ chối
 # (yêu cầu chưa tới faucet) -> giữ nguyên nonce, nghỉ chừng này rồi thử lại. Testnet 01/12 08:38Z: faucet trả 503
 # "Faucet busy; retry with the same nonce" + Retry-After 1, nhưng thử lại sau ~1 giây thì lần thứ 4 đã bị Cloudflare
-# 429 -> nghỉ EDGE_LIMIT_WAIT hoặc đúng giờ Cloudflare hẹn (chủ ví chọn nhịp 20 giây từ 23/12).
+# 429 -> nghỉ EDGE_LIMIT_WAIT hoặc đúng giờ Cloudflare hẹn (từ 23/12 chờ đúng số giây faucet hẹn).
 EDGE_LIMIT_WAIT = 900
 # Giờ hẹn sau khi bị Cloudflare chặn tính từ LÚC BỊ CHẶN (đầu lượt + các lần nghỉ đã ngủ) cộng biên này. 02/12: chặn lúc
 # 10:44:55Z (Retry-After 1 giờ) nhưng hẹn tính từ đầu lượt 10:44:30 -> 11:44:31 gửi sớm 24 giây, lại bị 429.
 EDGE_MARGIN_SEC = 60
-# Faucet bận: GIỮ nonce, đợt 20 lần x 20 giây, mỗi 20 phút một đợt (chủ ví chọn 23/12; testnet 07/12 bận ~3,5 giờ rồi
+# Faucet bận: GIỮ nonce, đợt tối đa 20 lần theo giờ faucet hẹn, mỗi 20 phút một đợt (chủ ví chọn 23/12; testnet 07/12 bận ~3,5 giờ rồi
 # nhận được bằng CÙNG nonce). Hướng dẫn chính thức (llms.txt 08/12) nói faucet_busy có thể "record its nonce as
 # failed" -> nếu gửi lại nonce đó bị từ chối hẳn (4xx không kèm giờ chờ) thì KHÔNG nghỉ 6 giờ: nghỉ BUSY_WAIT rồi
 # dùng khung kế tiếp (nonce cao hơn). "`transfer_failed` is final and unpaid: sign a higher nonce" -> 1 giờ.
@@ -378,7 +378,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             state["last_refusal"] = "429:edge-rate-limit"
             return "edge-rate-limited:429"
         if reason not in fac.FINAL_FAILURES and (st >= 500 or st == 0 or reason in ("retry_later", "indexer_unavailable", "grant_pending", "faucet_busy")):
-            pause, why = fac.busy_pause(wait)             # 20 giây; hẹn trên 60 giây thì chờ đúng hẹn
+            pause, why = fac.busy_pause(wait)             # đúng số giây faucet hẹn, tối thiểu 20
             log(f"[{i + 1}/{TRIES}] faucet bận ({st} {detail}) — chờ {pause}s ({why}), giữ nguyên nonce")
             last_wait = wait or 0
             if i < TRIES - 1:
