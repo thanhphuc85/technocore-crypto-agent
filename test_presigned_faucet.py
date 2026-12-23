@@ -113,7 +113,7 @@ def test_unknown_5xx_retries_every_20s_bounded_then_keeps_the_same_nonce():
 def test_busy_faucet_retries_every_20s_bounded_then_keeps_the_same_nonce():
     sent, naps, st = [], [], {}
     now = DAY0 + 20 * 3600
-    out = sp.run(_doc(), st, now, get=_get, post=_post([(503, {"reason": "faucet_busy"})] * sp.TRIES, sent),
+    out = sp.run(_doc(), st, now, get=_get, post=_post([(503, {"reason": "faucet_busy", "queue": "busy"})] * sp.TRIES, sent),
                  txs_fn=lambda a: [], sleep=naps.append, log=lambda m: None)
     assert out == "busy-retry-later" and len(sent) == sp.TRIES and naps == [sp.PAUSE_SEC] * (sp.TRIES - 1)
     assert len({b["nonce"] for b in sent}) == 1 and st["pending"] == sent[0]["nonce"]
@@ -122,6 +122,29 @@ def test_busy_faucet_retries_every_20s_bounded_then_keeps_the_same_nonce():
     out2 = sp.run(_doc(), st, now + 3700, get=_get, post=_post([(200, {"success": True, "txHash": "0x1"})], sent2),
                   txs_fn=lambda a: [])
     assert out2.startswith("claimed") and sent2[0]["nonce"] == sent[0]["nonce"] and "busy_nonce" not in st
+
+
+def test_busy_past_the_edge_takes_a_newer_signature_but_edge_busy_keeps_it():
+    """llms.txt: queue "busy" -> gửi lại đúng yêu cầu; faucet_busy khác -> nonce có thể đã ghi hỏng, ký nonce cao hơn."""
+    now = DAY0 + 20 * 3600 + 6 * 60
+    old, new = (str((DAY0 + h * 3600 + 5 * 60) * 1000) for h in (17, 20))
+    edge = (503, {"reason": "faucet_busy", "queue": "busy", "retryAfterSeconds": 25})
+    past = (503, {"reason": "faucet_busy", "retryAfterSeconds": 25})
+    ok = (200, {"success": True, "txHash": "0x1"})
+    for answers, want in (([edge, edge, ok], [old] * 3), ([edge, past, edge, ok], [old, old, new, new]),
+                          ([past, past, ok], [old, new, new]),
+                          ([(503, {"reason": "indexer_unavailable"}), (503, {"reason": "signing_held"}), ok], [old] * 3)):
+        sent, naps, logs, st = [], [], [], {"pending": old}
+        out = sp.run(_doc(), st, now, get=_get, post=_post(list(answers), sent), txs_fn=lambda a: [],
+                     sleep=naps.append, log=logs.append)
+        assert out.startswith("claimed") and [x["nonce"] for x in sent] == want and "pending" not in st
+        assert all(n >= 20 for n in naps) and (old in st["used"]) is True
+        assert any("chữ ký mới hơn" in m for m in logs) is (new in want)
+    # faucet đã giữ chỗ (grant_pending) cho chữ ký này: không bao giờ đổi
+    sent, st = [], {"pending": old}
+    sp.run(_doc(), st, now, get=_get, post=_post([(503, {"reason": "grant_pending"}), past, ok], sent),
+           txs_fn=lambda a: [], sleep=lambda s: None, log=lambda m: None)
+    assert [x["nonce"] for x in sent] == [old] * 3
 
 
 def test_busy_nonce_recorded_as_failed_moves_to_the_next_slot_soon():

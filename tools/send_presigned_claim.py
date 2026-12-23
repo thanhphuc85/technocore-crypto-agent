@@ -369,8 +369,19 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             state["next_ts"] = now + slept + POLL_ERROR_WAIT
             return "async-accepted-no-receipt"
         queued = queued or reason == "grant_pending"
+        swap = ""
+        if reason == "faucet_busy" and str(body.get("queue") or "") == "busy":
+            detail += " edge"                                   # đầy ở cổng, chưa tới faucet: chữ ký còn nguyên
         if reason == "faucet_busy":
             state["busy_nonce"] = c["nonce"]                    # nhớ: nonce này từng bị bận (có thể bị ghi hỏng)
+            if not detail.endswith(" edge") and not queued:
+                # llms.txt + SDK 0.18: faucet_busy KHÔNG kèm queue "busy" = tới faucet rồi bị từ chối, không trả gì, nonce có
+                # thể đã ghi hỏng -> lần sau dùng chữ ký mới hơn. Chưa có cái mới: giữ, 409 đã có đường xử lý riêng.
+                newer = pick(doc, {**state, "pending": None, "used": [*(state.get("used") or []), c["nonce"]]}, t_now())
+                if newer is not None:
+                    state.setdefault("used", []).append(c["nonce"])
+                    state.pop("busy_nonce", None)
+                    c, state["pending"], swap = newer, newer["nonce"], "đổi sang chữ ký mới hơn"
         if st == 429 and edge:
             # Cloudflare chặn tần suất theo IP: yêu cầu chưa tới faucet -> giữ nonce đang dở, nghỉ rồi thử lại.
             # Nếu faucet thật ra đã cấp (grant_pending trước đó), lượt sau thấy khoản nhận trên explorer.
@@ -379,7 +390,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             return "edge-rate-limited:429"
         if reason not in fac.FINAL_FAILURES and (st >= 500 or st == 0 or reason in ("retry_later", "indexer_unavailable", "grant_pending", "faucet_busy")):
             pause, why = fac.busy_pause(wait)             # đúng số giây faucet hẹn, tối thiểu 20
-            log(f"[{i + 1}/{TRIES}] faucet bận ({st} {detail}) — chờ {pause}s ({why}), giữ nguyên nonce")
+            log(f"[{i + 1}/{TRIES}] faucet bận ({st} {detail}) — chờ {pause}s ({why}), {swap or 'giữ nguyên nonce'}")
             last_wait = wait or 0
             if i < TRIES - 1:
                 if window is not None and not fac.in_window(t_now() + pause, window):
