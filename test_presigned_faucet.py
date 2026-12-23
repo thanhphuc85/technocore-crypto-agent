@@ -409,16 +409,17 @@ def test_busy_cadence_20_tries_20s_every_20min():
 
 # --- Khung giờ máy nhà (13/12) + 409 nonce_reused (làn Actions đã dùng nonce cao hơn) ---
 
-HOME_W = fac.claim_window(sp.HOME_WINDOW)
+HOME_W = fac.claim_window("4-14")                             # khung mẫu cho các test cơ chế chia khung
 
 
 def test_home_window_matches_task_schedule_and_presigned_slots():
-    assert HOME_W == (240, 840)
-    for h in range(24):                                        # chữ ký HH:05Z và lượt :04:29 / :24:29 / :44:29
-        assert fac.in_window(DAY0 + h * 3600 + 5 * 60, HOME_W)
-        assert fac.in_window(DAY0 + h * 3600 + 4 * 60 + 29, HOME_W)
-    # đợt TRIES lần x PAUSE_SEC bắt đầu :04:29 xong trước khi hết khung (phút 14)
-    assert fac.in_window(DAY0 + 4 * 60 + 29 + (sp.TRIES - 1) * sp.PAUSE_SEC, HOME_W)
+    w = fac.claim_window(sp.HOME_WINDOW)
+    assert w == (60, 660)
+    for h in range(24):                                        # chữ ký HH:05Z và lượt :01:29 / :21:29 / :41:29
+        assert fac.in_window(DAY0 + h * 3600 + 5 * 60, w)
+        assert fac.in_window(DAY0 + h * 3600 + 60 + 29, w)
+    # đợt TRIES lần x PAUSE_SEC bắt đầu :01:29 xong trước khi hết khung (phút 11)
+    assert fac.in_window(DAY0 + 60 + 29 + (sp.TRIES - 1) * sp.PAUSE_SEC, w)
 
 
 def test_home_outside_window_sends_nothing():
