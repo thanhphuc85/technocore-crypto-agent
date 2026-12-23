@@ -259,8 +259,9 @@ def _next_slot(doc: dict, state: dict, now: float):
 
 
 def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs_fn=wallet_txs, sleep=time.sleep,
-        log=print, get_receipt=http_get_receipt, spend_fn=paid_since, window=None) -> str:
-    """Một lượt; sửa `state` tại chỗ; trả kết quả ngắn. `window` (fac.claim_window) = chỉ GỬI yêu cầu xin trong khung."""
+        log=print, get_receipt=http_get_receipt, spend_fn=paid_since, window=None, clock=None) -> str:
+    """Một lượt; sửa `state` tại chỗ; trả kết quả ngắn. `window` (fac.claim_window) = chỉ GỬI yêu cầu xin trong khung;
+    `clock()` = giờ thật trong đợt (mặc định now + giây đã ngủ)."""
     addr, gen = doc.get("address") or "", str(doc.get("genesis") or "").lower()
     if now < int(state.get("next_ts") or 0):
         return "wait"
@@ -313,11 +314,30 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
     if window is not None and not fac.in_window(now, window):
         state["next_ts"] = max(now + 60, fac.next_window_start(now, window))
         return "window-wait"                              # ngoài khung máy nhà (làn Actions đang xin)
+    resumed = state.get("pending") == c["nonce"]
     state["pending"] = c["nonce"]
     queued = False
     last_wait = 0                                       # số giây faucet hẹn ở lần bận cuối
     slept = 0                                           # giây đã ngủ trong lượt (giờ thật = now + slept)
+
+    def t_now():
+        return clock() if clock is not None else now + slept
+
+    def nap(sec):
+        nonlocal slept
+        sleep(sec)
+        slept += sec
+
+    def can_wait(sec):
+        return fac.in_window(t_now() + sec, window) if window is not None else slept + sec < BUSY_WAIT
+
     for i in range(TRIES):
+        shut = fac.wait_open(lambda: get(f"{base}/limits"), nap, can_wait, log)
+        if shut:                                          # đóng tới hết khung: không gửi, đợt kế canh tiếp
+            log(f"faucet vẫn đóng ({shut}) — hết đợt, đã gửi {i} lần")
+            if i == 0 and not resumed:
+                state.pop("pending", None)                # chữ ký này chưa gửi lần nào
+            break
         try:
             req = {"address": addr, "nonce": c["nonce"], "signature": c["signature"]}
             if use_async:
@@ -362,12 +382,11 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             log(f"[{i + 1}/{TRIES}] faucet bận ({st} {detail}) — chờ {pause}s ({why}), giữ nguyên nonce")
             last_wait = wait or 0
             if i < TRIES - 1:
-                if window is not None and not fac.in_window(now + slept + pause, window):
+                if window is not None and not fac.in_window(t_now() + pause, window):
                     break                                 # khung sắp hết: dừng đợt, nhường làn Actions
                 if window is None and slept + pause >= BUSY_WAIT:
                     break                                 # hẹn quá dài: để đợt kế
-                sleep(pause)
-                slept += pause
+                nap(pause)
             continue
         if st == 409 and reason == "nonce_reused" and not queued:
             # Làn Actions đã dùng nonce cao hơn (cùng tài khoản): KHÔNG phải bị từ chối. Bỏ nonce này, nhớ mốc faucet báo,
@@ -401,9 +420,9 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         state["last_refusal"] = f"{st}:{reason}"
         return f"refused:{st}:{reason}"
     # vẫn bận sau cả đợt: lượt lịch sau thử lại CÙNG nonce — có khung: đầu khung kế tiếp; không: BUSY_WAIT từ đầu đợt
-    nxt = fac.next_window_start(now + slept, window) if window is not None else now + BUSY_WAIT
+    nxt = fac.next_window_start(t_now(), window) if window is not None else now + BUSY_WAIT
     state["next_ts"] = max(nxt, now + slept + last_wait)    # không gửi sớm hơn giờ faucet hẹn
-    return "busy-retry-later"
+    return "queue-closed" if shut else "busy-retry-later"
 
 
 def main(argv=None):
@@ -418,7 +437,8 @@ def main(argv=None):
     sf = f.with_name(f.stem + "_state.json")
     state = _load(sf, {})
     state = state if isinstance(state, dict) else {}
-    out = run(doc, state, time.time(), window=fac.claim_window(os.environ.get("FLOP_FAUCET_CLAIM_WINDOW", HOME_WINDOW)))
+    out = run(doc, state, time.time(), window=fac.claim_window(os.environ.get("FLOP_FAUCET_CLAIM_WINDOW", HOME_WINDOW)),
+              clock=time.time)
     state["used"] = list(state.get("used") or [])[-400:]
     state["last_outcome"], state["at"] = out, int(time.time())
     _save(sf, state)

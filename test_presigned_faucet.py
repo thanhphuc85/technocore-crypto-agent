@@ -518,3 +518,49 @@ def test_home_20_tries_fit_the_window_and_a_long_wait_is_not_cut_short():
         out = sp.run(_doc(), st, now, get=_get, txs_fn=lambda a: [], sleep=naps.append, log=lambda m: None, window=w,
                      post=_post([(503, {"reason": "faucet_busy", "retryAfterSeconds": 3000})], sent))
         assert out == "busy-retry-later" and naps == [] and len(sent) == 1 and st["next_ts"] == now + 3000
+
+
+# --- Canh lúc faucet mở rồi mới gửi (23/12) ---
+
+def _get_queue(states):
+    """/limits với hàng đợi đóng / mở lần lượt theo `states` (phần tử cuối lặp lại)."""
+    seq = list(states)
+
+    def g(url):
+        if url.endswith("/chain"):
+            return _get(url)
+        ok = seq.pop(0) if len(seq) > 1 else seq[0]
+        agent = dict(LIMITS["faucet"]["agent"], queue={"accepting": ok})
+        return 200, {"faucet": {"status": "open", "agent": agent}, "claimService": {"indexerReady": True}, "signingHeld": False}
+    return g
+
+
+def test_home_waits_for_the_queue_to_open_and_does_not_count_the_checks():
+    now, sent, naps, logs, st = DAY0 + 20 * 3600 + 4 * 60 + 30, [], [], [], {}
+    out = sp.run(_doc(), st, now, get=_get_queue([True, False, False, True, False, True]), txs_fn=lambda a: [],
+                 sleep=naps.append, log=logs.append, window=HOME_W,
+                 post=_post([(503, {"reason": "faucet_busy", "queue": "busy"}), (200, {"success": True, "txHash": "0x1"})], sent))
+    assert out.startswith("claimed") and len(sent) == 2 and naps == [10, 10, sp.PAUSE_SEC, 10]
+    assert any("[1/20]" in m for m in logs) and sum("mở lại" in m for m in logs) == 2
+
+
+def test_home_closed_all_window_sends_nothing_and_frees_the_signature():
+    now = DAY0 + 20 * 3600 + 4 * 60 + 30
+    nonce = _doc()["claims"][0]["nonce"]
+    for st in ({}, {"pending": nonce}):
+        had, sent, naps = st.get("pending"), [], []
+        out = sp.run(_doc(), st, now, get=_get_queue([False]), post=_post([], sent), txs_fn=lambda a: [], sleep=naps.append,
+                     log=lambda m: None, window=HOME_W)
+        assert out == "queue-closed" and sent == [] and st.get("pending") == had
+        assert st["next_ts"] == DAY0 + 20 * 3600 + 24 * 60 and fac.in_window(now + sum(naps), HOME_W)
+
+
+def test_home_burst_uses_the_real_clock_for_the_window():
+    now, t, sent = DAY0 + 20 * 3600 + 4 * 60 + 30, [0.0], []
+    t[0] = now
+
+    def slow(sec):
+        t[0] += sec + 15                                           # mạng chậm: mỗi vòng tốn thêm 15 giây
+    out = sp.run(_doc(), {}, now, get=_get, post=_post([(503, {"reason": "faucet_busy"})] * sp.TRIES, sent),
+                 txs_fn=lambda a: [], sleep=slow, log=lambda m: None, window=HOME_W, clock=lambda: t[0])
+    assert out == "busy-retry-later" and len(sent) < sp.TRIES and fac.in_window(t[0], HOME_W)
