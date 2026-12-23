@@ -142,6 +142,54 @@ def busy_pause(wait) -> tuple:
     return (int(wait) if wait > BUSY_HONOR_OVER else BUSY_PAUSE_SEC), f"faucet hẹn {int(wait)}s"
 
 
+# CANH LÚC FAUCET MỞ (chủ ví 23/12): trang faucet chỉ hiện "Open for agent claims" khi hàng đợi đang nhận, đã đọc được khối
+# mới nhất và khâu ký không bị giữ (/limits, cùng điều kiện với mã của trang). Đo 23/12 13:14–13:21Z: hàng đợi đóng hơn 6 phút
+# liền, mọi yêu cầu gửi lúc đó đều bận. Trong đợt gửi: đang đóng thì hỏi lại /limits mỗi OPEN_POLL_SEC giây, mở mới gửi; lần hỏi
+# không tính vào số lần gửi.
+OPEN_POLL_SEC = 10
+
+
+def closed_reason(lim) -> str:
+    """Vì sao faucet đang KHÔNG nhận yêu cầu theo /limits; '' = đang mở, hoặc không đủ dữ liệu để biết (cứ gửi như cũ)."""
+    lim = lim if isinstance(lim, dict) else {}
+    fau = lim.get("faucet") if isinstance(lim.get("faucet"), dict) else {}
+    agent = fau.get("agent") if isinstance(fau.get("agent"), dict) else {}
+    queue = agent.get("queue") if isinstance(agent.get("queue"), dict) else {}
+    svc = lim.get("claimService") if isinstance(lim.get("claimService"), dict) else {}
+    why = []
+    if fau.get("status") not in (None, "open"):
+        why.append(f"faucet {str(fau['status'])[:30]}")
+    if queue.get("accepting") is False:
+        why.append("hàng đợi đóng")
+    if svc.get("indexerReady") is False:
+        why.append("chưa đọc được khối mới")
+    if lim.get("signingHeld") is True:
+        why.append("khâu ký bị giữ")
+    return ", ".join(why)
+
+
+def wait_open(fetch, nap, can_wait, log) -> str:
+    """Chờ tới khi faucet nhận yêu cầu. `fetch() -> (status, /limits)`, `nap(giây)`, `can_wait(giây)` = còn giờ để chờ thêm.
+    -> '' = gửi được (đang mở / không đọc được /limits); lý do đóng = hết giờ mà vẫn đóng."""
+    said = None
+    while True:
+        try:
+            st, lim = fetch()
+        except Exception:
+            st, lim = 0, None
+        why = closed_reason(lim) if st == 200 else ""
+        if not why:
+            if said:
+                log("[claim] faucet mở lại — gửi")
+            return ""
+        if not can_wait(OPEN_POLL_SEC):
+            return why
+        if why != said:
+            log(f"[claim] faucet đang đóng ({why}) — chờ mở, hỏi lại mỗi {OPEN_POLL_SEC}s")
+            said = why
+        nap(OPEN_POLL_SEC)
+
+
 def _new_nonce(rec: dict, now: float) -> str:
     n = int(now * 1000)
     for k in ("last_nonce", "nonce_floor"):
@@ -432,6 +480,13 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         # Ngoài khung của làn này (làn kia đang xin): không gửi, hẹn đầu khung kế tiếp.
         return done("window-wait", retry=max(60, next_window_start(t_now(), window) - now_i))
 
+    def nap(sec):
+        sleep(sec)
+        napped[0] += sec
+
+    def can_wait(sec):
+        return in_window(t_now() + sec, window) if window is not None else napped[0] + sec < BUSY_BURST_WAIT
+
     def again(st, detail, wait=None):
         """Faucet chưa có kết quả cuối: còn lượt trong đợt -> nghỉ theo busy_pause rồi gửi lại (True)."""
         if tries <= 1 or sent_n >= tries:
@@ -443,8 +498,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
             return False                         # hẹn quá dài: để đợt kế, không giữ lượt agent
         log(f"[claim] [{sent_n}/{tries}] faucet bận ({st} {detail}) — chờ {pause}s ({why}), "
             f"{'giữ nguyên nonce' if rec.get('nonce') else 'ký nonce mới'}")
-        sleep(pause)
-        napped[0] += pause
+        nap(pause)
         return True
 
     def busy_retry(wait, single):
@@ -456,6 +510,10 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
 
     sig_tries = 0
     while sig_tries < 2:
+        shut = wait_open(lambda: http_get(f"{base}/limits"), nap, can_wait, log) if tries > 1 else ""
+        if shut:                                 # đóng tới hết khung: không gửi, giữ nonce (nếu có) cho đợt kế
+            log(f"[claim] faucet vẫn đóng ({shut}) — hết đợt, đã gửi {sent_n} lần")
+            return done("queue-closed", retry=busy_retry(None, BUSY_RETRY))
         nonce = str(rec.get("nonce") or "") or _new_nonce(rec, t_now())
         rec["nonce"] = nonce
         rec["last_nonce"] = nonce
