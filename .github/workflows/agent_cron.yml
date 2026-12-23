@@ -564,7 +564,7 @@ jobs:
           FLOP_FAUCET_AGENT_CLAIM: ${{ vars.FLOP_FAUCET_AGENT_CLAIM }}
           FLOP_FAUCET_TESTNET_URL: ${{ vars.FLOP_FAUCET_TESTNET_URL }}
           FLOP_FAUCET_TESTNET_GENESIS: ${{ vars.FLOP_FAUCET_TESTNET_GENESIS }}
-          # Faucet bận: số lần gửi trong một lượt (trống = 1; 15 = giống máy nhà: 15 x 20s rồi nghỉ ~20 phút).
+          # Faucet bận: số lần gửi trong một lượt (trống = 1; 15 = giống máy nhà: 15 x 30s, mỗi 20 phút một đợt).
           FLOP_FAUCET_BUSY_TRIES: ${{ vars.FLOP_FAUCET_BUSY_TRIES }}
           FLOP_FAUCET_CLAIM_WINDOW: ${{ vars.FLOP_FAUCET_CLAIM_WINDOW }}
           # Nội dung AI tuỳ chọn (mặc định TẮT). Trước đây code đọc các biến này nhưng workflow
