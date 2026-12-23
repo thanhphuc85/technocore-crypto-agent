@@ -53,7 +53,7 @@ BUSY_BURST_WAIT = 1200
 # Từ chối không kèm giờ chờ, theo lý do (mặc định REFUSE_MIN): `transfer_failed` "is final and unpaid: sign a higher
 # nonce" -> 15 phút; `agent_spend_missing` (lần nhận trước chưa chi cho miner) -> 2 giờ: agent thường chi ngay sau khi
 # mở được kênh, 6 giờ làm trễ cả lượt nhận; vẫn tối đa ~12 lần/ngày nếu agent kẹt.
-REFUSE_WAIT_BY_REASON = {"transfer_failed": 900, "agent_spend_missing": 1800}
+REFUSE_WAIT_BY_REASON = {"transfer_failed": 900, "transfer_preparation_failed": 900, "agent_spend_missing": 1800}
 # LUẬT NẠP LẠI MỚI (faucet.flop.network, 11/12): "Refills scale at 2x finalized gross compute-channel spend, with a
 # 10 FLOP minimum and a 1000 FLOP per-account rolling 24h cap [...] Qualifying refills have no address cooldown." ->
 # không còn chờ 24 giờ: sau mỗi lần nhận, xin lại sau REFILL_RETRY; chưa chi đủ 0.425 FLOP từ lần nhận trước thì faucet
@@ -74,6 +74,12 @@ NONCE_MAX_AGE = 6 * 3600
 # <receipt>" tới khi 200 (included / finalized) hoặc 502 (transfer_failed). Lượt agent không ngủ chờ: mỗi lượt (5 phút)
 # hỏi MỘT lần. Biên nhận chỉ nằm trong state (cache Actions), không in ra log / Telegram, không đưa vào URL.
 ASYNC_DONE = ("included", "finalized")
+# HỎNG THẬT hay CHƯA RÕ (SDK chính thức, dist/faucet.js): hỏi biên nhận mà nhận 5xx thì chỉ `transfer_failed` là kết quả
+# cuối (không trả, ký nonce cao hơn); 502/503/504 không kèm lý do đó là lỗi đường truyền, khoản cấp vẫn có thể đang chờ.
+# Trước 23/12 mọi 502 đều bị ghi "transfer_failed" và bỏ biên nhận. Chưa rõ -> giữ biên nhận, hỏi lại tối đa UNCLEAR_MAX,
+# rồi bỏ biên nhận và gửi lại CÙNG nonce (faucet hứa cùng nonce không trả hai lần).
+FINAL_FAILURES = ("transfer_failed", "transfer_preparation_failed")
+UNCLEAR_MAX = 900
 ASYNC_POLL_MIN = 60                # hẹn lượt hỏi kế tiếp tối thiểu (agent chạy ~5 phút một lượt)
 _TRANSFERS = {"transfer", "transferkeepalive", "transferallowdeath"}
 _BATCHES = {"batch", "batchall", "forcebatch"}
@@ -181,6 +187,32 @@ def next_window_start(t: float, w) -> int:
     """Giờ bắt đầu khung KẾ TIẾP sau t (khung đang mở thì là khung sau nó)."""
     rel, _ = _win_rel(t, w)
     return int(t - rel + WINDOW_PERIOD + 0.999)
+
+
+def failure_reason(body) -> str:
+    """Lý do hỏng cuối cùng (FINAL_FAILURES) faucet nói rõ ở `reason` hoặc `status`; '' nếu không nói."""
+    body = body if isinstance(body, dict) else {}
+    return next((str(body.get(k)) for k in ("reason", "status") if body.get(k) in FINAL_FAILURES), "")
+
+
+def answer_note(body, receipt=None) -> str:
+    """Lý do faucet trả, gọn một dòng để ghi log; 'không kèm lý do' khi không phải JSON. Che biên nhận nếu bị nhắc lại."""
+    if not isinstance(body, dict):
+        return "không kèm lý do"
+    parts = [str(body[k]) for k in ("reason", "status", "error") if isinstance(body.get(k), str) and body[k]]
+    out = " | ".join(dict.fromkeys(" ".join(p.split()) for p in parts))
+    if receipt and len(str(receipt)) >= 8:              # biên nhận thật là 0x + 32 ký tự hex
+        out = out.replace(str(receipt), "…")
+    return out[:120] or "không kèm lý do"
+
+
+def receipt_unclear(rec: dict, now: float) -> bool:
+    """Ghi nhận một lần hỏi biên nhận không ra kết quả. True = đã quá UNCLEAR_MAX từ lần đầu: thôi hỏi, gửi lại cùng nonce."""
+    first = _num(rec.get("unclear_ts"))
+    if first is None or first > now:
+        rec["unclear_ts"] = int(now)
+        return False
+    return now - first >= UNCLEAR_MAX
 
 
 def nonce_floor(body) -> int:
@@ -350,20 +382,32 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
             st, body, hdr = http_get_receipt(status_url, rec["receipt"])
         except Exception as e:
             return done(f"async-poll-error:{type(e).__name__}", retry=300)
+        note = answer_note(body, rec["receipt"])
         body = body if isinstance(body, dict) else {}
         status = str(body.get("status") or body.get("reason") or "")[:40]
         wait = _wait_s(hdr, body)
         if st == 200 and status in ASYNC_DONE:
+            rec.pop("unclear_ts", None)
             return granted(body.get("amount"), body.get("txHash"), body.get("tier"), f"claimed-async:{status}")
-        if st == 502 or status == "transfer_failed":
+        failed = failure_reason(body)
+        if failed:
             rec["nonce"] = None
             rec.pop("receipt", None)
-            return done(f"refused:{st}:transfer_failed", retry=REFUSE_WAIT_BY_REASON["transfer_failed"])
+            rec.pop("unclear_ts", None)
+            log(f"[claim] faucet báo chuyển tiền hỏng ({st}): {note}")
+            return done(f"refused:{st}:{failed}", retry=REFUSE_WAIT_BY_REASON[failed])
         if st == 202 or (st == 200 and status == "pending"):
+            rec.pop("unclear_ts", None)
             return done(f"async-pending:{status or st}", retry=max(ASYNC_POLL_MIN, wait or 0))
         if st in (401, 403, 404, 410):
             rec.pop("receipt", None)               # biên nhận hết hiệu lực -> gửi lại CÙNG nonce bên dưới
+            rec.pop("unclear_ts", None)
+        elif receipt_unclear(rec, now):
+            rec.pop("receipt", None)               # hỏi mãi không rõ -> gửi lại CÙNG nonce bên dưới
+            rec.pop("unclear_ts", None)
+            log(f"[claim] biên nhận vẫn chưa rõ sau {UNCLEAR_MAX // 60} phút ({st}: {note}) — gửi lại cùng nonce")
         else:
+            log(f"[claim] hỏi biên nhận chưa rõ ({st}: {note}) — giữ biên nhận, hỏi lại")
             return done(f"async-poll-retry:{st}", retry=max(ASYNC_POLL_MIN, wait or 300))
 
     wrapped = rec.get("variant") == "wrapped"
@@ -427,6 +471,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
             receipt = body.get("receipt")
             if isinstance(receipt, str) and receipt:
                 rec["receipt"] = receipt
+                rec.pop("unclear_ts", None)
                 return done("async-accepted", retry=max(ASYNC_POLL_MIN, wait or 0))
             return done("async-accepted-no-receipt", retry=300)
         if st == 401 and reason == "claim_signature_invalid":
@@ -456,7 +501,8 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
                 continue
             return done(f"busy-new-nonce:{st}",
                         retry=busy_retry(wait, max(60, wait) if wait is not None else BUSY_RETRY))
-        if st >= 500 or st == 0 or reason in ("indexer_unavailable", "retry_later", "grant_pending", "faucet_busy"):
+        if reason not in FINAL_FAILURES and (
+                st >= 500 or st == 0 or reason in ("indexer_unavailable", "retry_later", "grant_pending", "faucet_busy")):
             # (faucet_busy tới đây chỉ khi nonce này đã grant_pending: faucet đã giữ chỗ -> giữ nonce.)
             # Chưa có kết quả cuối -> GIỮ nonce (faucet hứa gửi lại cùng nonce không trả hai lần).
             if again(st, reason or "lỗi máy chủ"):
