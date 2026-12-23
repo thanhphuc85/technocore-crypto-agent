@@ -1,5 +1,5 @@
 """tools/presign_faucet.py + tools/send_presigned_claim.py: ký sẵn không lưu seed; gửi đúng giờ, giữ nonce khi faucet
-bận, thử lại mỗi 15 giây có giới hạn, không gõ lặp khi bị từ chối, nạp lại khi đã chi đủ từ lần nhận trước (không chờ 24 giờ)."""
+bận, thử lại mỗi 20 giây có giới hạn, không gõ lặp khi bị từ chối, nạp lại khi đã chi đủ từ lần nhận trước (không chờ 24 giờ)."""
 import importlib.util
 import json
 from pathlib import Path
@@ -95,7 +95,7 @@ def test_sends_latest_due_slot_and_waits_a_day():
     assert sent[0]["address"] == ADDR and st["next_ts"] == int(now) + sp.REFILL_RETRY and "pending" not in st
 
 
-def test_unknown_5xx_retries_every_15s_bounded_then_keeps_the_same_nonce():
+def test_unknown_5xx_retries_every_20s_bounded_then_keeps_the_same_nonce():
     # 5xx không rõ kết quả (không phải faucet_busy): giữ nonce, thử lại có giới hạn ("keep the nonce and repeat").
     sent, naps, st = [], [], {}
     now = DAY0 + 20 * 3600
@@ -110,7 +110,7 @@ def test_unknown_5xx_retries_every_15s_bounded_then_keeps_the_same_nonce():
     assert sent2[0]["nonce"] == sent[0]["nonce"]
 
 
-def test_busy_faucet_retries_every_15s_bounded_then_keeps_the_same_nonce():
+def test_busy_faucet_retries_every_20s_bounded_then_keeps_the_same_nonce():
     sent, naps, st = [], [], {}
     now = DAY0 + 20 * 3600
     out = sp.run(_doc(), st, now, get=_get, post=_post([(503, {"reason": "faucet_busy"})] * sp.TRIES, sent),
@@ -401,9 +401,9 @@ def test_long_retry_after_defers_to_the_next_scheduled_run():
     assert out == "async-pending" and st["next_ts"] == now + 600 and st["receipt"] == "r"
 
 
-def test_busy_cadence_20_tries_15s_every_20min():
-    # chủ ví 23/12: đợt 20 lần cách 15 giây, mỗi 20 phút một đợt; đợt phải xong trước giờ đợt kế
-    assert (sp.TRIES, sp.PAUSE_SEC, sp.BUSY_WAIT) == (20, 15, 1200)
+def test_busy_cadence_20_tries_20s_every_20min():
+    # chủ ví 23/12: đợt 20 lần cách 20 giây, mỗi 20 phút một đợt; đợt phải xong trước giờ đợt kế
+    assert (sp.TRIES, sp.PAUSE_SEC, sp.BUSY_WAIT) == (20, 20, 1200)
     assert (sp.TRIES - 1) * sp.PAUSE_SEC < sp.BUSY_WAIT
 
 
@@ -496,7 +496,7 @@ def test_home_post_answered_502_transfer_failed_is_not_resent_in_the_burst():
     assert st["next_ts"] == now + 3600
 
 
-# --- Nhịp 15 giây; hẹn trên 60 giây thì chờ đúng hẹn (23/12) ---
+# --- Nhịp 20 giây; hẹn trên 60 giây thì chờ đúng hẹn (23/12) ---
 
 def test_home_burst_keeps_its_pace_and_logs_the_asked_wait():
     now, sent, naps, logs, st = DAY0 + 20 * 3600, [], [], [], {}
@@ -504,7 +504,7 @@ def test_home_burst_keeps_its_pace_and_logs_the_asked_wait():
     ans += [(503, {"reason": "faucet_busy"}), (200, {"success": True, "txHash": "0x1"})]
     out = sp.run(_doc(), st, now, get=_get, post=_post(ans, sent), txs_fn=lambda a: [], sleep=naps.append, log=logs.append)
     assert out.startswith("claimed") and naps == [sp.PAUSE_SEC] * 4 and len({b["nonce"] for b in sent}) == 1
-    assert "chờ 15s (faucet hẹn 31s)" in logs[0] and "không hẹn" in logs[3]
+    assert "chờ 20s (faucet hẹn 31s)" in logs[0] and "không hẹn" in logs[3]
 
 
 def test_home_20_tries_fit_the_window_and_a_long_wait_is_not_cut_short():
