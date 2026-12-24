@@ -62,6 +62,11 @@ REFUSE_WAIT_BY_REASON = {"transfer_failed": 900, "transfer_preparation_failed": 
 # không còn chờ 24 giờ: sau mỗi lần nhận, xin lại sau REFILL_RETRY; chưa chi đủ 0.425 FLOP từ lần nhận trước thì faucet
 # trả `agent_spend_missing` (chờ 30 phút). Faucet tự quyết có cấp hay không nên không thành xin dồn dập.
 REFILL_RETRY = 1800
+# 24/12: kiểm đã chi đủ TRƯỚC khi gửi, như máy nhà (chưa đủ thì faucet chắc chắn từ chối `agent_spend_missing`; 01:36Z làn
+# này gửi 5 lần vô ích). Hẹn ngắn: lượt agent kế kiểm lại, vì kênh có thể được trả bất cứ lúc nào.
+REFILL_MIN_SPEND = 0.425           # minerPaid (85% escrow của kênh PAID) tối thiểu từ lần nhận trước
+PAID_SHARE = 0.85                  # explorer danh sách kênh không kèm minerPaid -> ước 85% escrow
+SPEND_RETRY = 300
 NETWORK_RETRY = 900                # lỗi mạng / 5xx -> 15 phút, GIỮ nonce (gửi lại an toàn)
 CLOSED_RETRY = 1800                # faucet đóng / hết tiền -> 30 phút
 MAX_AMOUNT = 1000.0                # làn agent cấp 10; số lớn hơn mức này là đơn vị sai -> không tin
@@ -346,16 +351,52 @@ def incoming_grants(txs, address: str) -> list:
     return out
 
 
+def paid_total(rows, since_ts: float) -> float:
+    """minerPaid (FLOP) của các kênh PAID settle SAU `since_ts` trong danh sách kênh explorer của ví."""
+    tot = 0.0
+    for x in rows or []:
+        if not isinstance(x, dict) or x.get("paymentStatus") != "PAID":
+            continue
+        try:
+            if int(x.get("updatedAt") or 0) // 1000 <= since_ts:
+                continue
+            paid = x.get("minerPaid")
+            tot += int(paid) / 1e18 if paid else int(x.get("escrow") or 0) / 1e18 * PAID_SHARE
+        except (TypeError, ValueError):
+            continue
+    return tot
+
+
+def spend_short(rec: dict, address: str, now: float, grants_fn, spend_fn):
+    """Số FLOP đã chi từ lần nhận gần nhất khi CHƯA đủ để nạp lại, không thì None (đủ / không biết -> cứ xin, faucet quyết).
+    Lần nhận gần nhất tính cả khoản do làn máy nhà nhận (đọc on-chain); quá 24 giờ hoặc chưa từng nhận -> không kiểm."""
+    last = int(rec.get("last_ok_ts") or 0)
+    if grants_fn is not None:
+        try:
+            last = max([last] + [int(g["ts"]) for g in incoming_grants(grants_fn(address), address)
+                                 if g["ts"] <= now and MIN_GRANT <= g["amount"] <= MAX_AMOUNT])
+        except Exception:
+            pass                                 # không đọc được giao dịch: dùng lần nhận làn này tự ghi
+    if not last or now - last >= DAY:
+        return None
+    try:
+        spent = spend_fn(address, last)
+    except Exception:
+        return None
+    return spent if spent is not None and spent < REFILL_MIN_SPEND else None
+
+
 def _trim(rec: dict) -> dict:
     rec["claims"] = list(rec.get("claims") or [])[-10:]
     return rec
 
 
 def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, grants_fn=None, http_get_receipt=None,
-             sleep=time.sleep, log=print, window=None, clock=None):
+             sleep=time.sleep, log=print, window=None, clock=None, spend_fn=None):
     """Một lượt. `http_get(url) -> (status, json|None)`, `http_post(url, body) -> (status, json|None, headers)`.
     `grants_fn(address)` -> giao dịch explorer gần đây của ví (None = không kiểm on-chain).
     `http_get_receipt(url, receipt) -> (status, json|None, headers)` hỏi trạng thái làn async (None = không dùng async).
+    `spend_fn(address, ts)` -> FLOP đã trả miner từ `ts` (None = không biết): chưa đủ để nạp lại thì không gửi.
     `sleep` / `log` chỉ dùng cho đợt gửi khi bận (FLOP_FAUCET_BUSY_TRIES > 1).
     `window` (claim_window) = chỉ GỬI yêu cầu xin trong khung đó; `clock()` = giờ thật trong đợt (mặc định now + giây đã ngủ).
     Trả (rec mới, outcome, alert|None). Không ném lỗi mạng ra ngoài; rec luôn có `at` (luật blob bền)."""
@@ -401,6 +442,10 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         if born is not None and now_i - born > NONCE_MAX_AGE:
             rec["nonce"] = None                        # quá lâu không có kết quả cuối: nonce mới (faucet chặn trả 2 lần)
             rec.pop("receipt", None)
+    if spend_fn is not None and not rec.get("nonce"):  # nonce còn giữ = yêu cầu dở dang: hỏi / gửi lại như cũ
+        short = spend_short(rec, address, now, grants_fn, spend_fn)
+        if short is not None:
+            return done(f"wait-spend:{short:.3f}", retry=SPEND_RETRY)
 
     try:
         cs, chain = http_get(f"{base}/chain")
