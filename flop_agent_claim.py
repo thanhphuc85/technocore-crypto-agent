@@ -43,15 +43,16 @@ REFUSE_MIN = 6 * 3600              # bị từ chối không kèm giờ chờ ->
 # `queue: "busy"` (edge/proxy đầy, chưa tới faucet) -> giữ nonce, chờ Retry-After, gửi lại đúng yêu cầu. Fork huongswt 07/12: 129 lượt liền gửi
 # lại cùng nonce khi bận. Faucet không báo giờ chờ -> BUSY_RETRY.
 BUSY_RETRY = 300
-# ĐỢT GỬI KHI BẬN (FLOP_FAUCET_BUSY_TRIES > 1): gửi lại trong cùng lượt. Chủ ví chọn 23/12: tối đa 20 lần, mỗi lần chờ
-# ĐÚNG số giây faucet hẹn (thường 21–36), đợt kế 20 phút tính từ đầu đợt. Luật chính thức (flop.network/llms.txt): "wait
+# ĐỢT GỬI KHI BẬN (FLOP_FAUCET_BUSY_TRIES > 1): gửi lại trong cùng lượt. Chủ ví chọn 25/12: 60 giây gửi một
+# lần (trước đó đúng số giây faucet hẹn, thường 21–36); faucet hẹn lâu hơn 60 thì chờ đủ giờ hẹn. Tối đa 20 lần, đợt kế 20 phút
+# tính từ đầu đợt; khung 10 phút chứa 9–10 lần. Luật chính thức (flop.network/llms.txt): "wait
 # `Retry-After` and repeat the same signed request" -> không gửi sớm hơn giờ hẹn.
 # SÁT NGƯỠNG CHẶN: máy nhà 02–03/12 bị Cloudflare chặn 1 giờ khi 22 POST / ~18 phút và 32 POST / ~15 phút. KHÔNG tăng thêm;
 # bị 429 lại thì quay về 15 lần x 30 giây.
 BUSY_TRIES_MAX = 20
-# Nghỉ khi faucet KHÔNG hẹn giờ, và cũng là mức tối thiểu khi hẹn ngắn hơn: 01/12 faucet hẹn 1 giây, làm theo thì lần thứ 4 bị
-# Cloudflare chặn.
-BUSY_PAUSE_SEC = 20
+# Nghỉ giữa hai lần gửi: khi faucet không hẹn giờ, và cũng là mức tối thiểu khi hẹn ngắn hơn (01/12 faucet hẹn 1 giây, làm theo
+# thì lần thứ 4 bị Cloudflare chặn).
+BUSY_PAUSE_SEC = 60
 BUSY_BURST_WAIT = 1200
 # Từ chối không kèm giờ chờ, theo lý do (mặc định REFUSE_MIN): `transfer_failed` "is final and unpaid: sign a higher
 # nonce" -> 15 phút; `agent_spend_missing` (lần nhận trước chưa chi cho miner) -> 2 giờ: agent thường chi ngay sau khi
