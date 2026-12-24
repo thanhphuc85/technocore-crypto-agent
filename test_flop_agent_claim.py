@@ -370,9 +370,9 @@ def test_busy_tries_env_default_and_clamp(monkeypatch):
         assert fac.busy_tries() == want
 
 
-def test_burst_cadence_20_tries_20s_every_20min():
-    # chủ ví 23/12: đợt 20 lần, không hẹn thì cách 20 giây, mỗi 20 phút một đợt (sát ngưỡng Cloudflare 22 POST/18 phút)
-    assert (fac.BUSY_TRIES_MAX, fac.BUSY_PAUSE_SEC, fac.BUSY_BURST_WAIT) == (20, 20, 1200)
+def test_burst_cadence_one_send_a_minute():
+    # chủ ví 25/12: 60 giây gửi một lần, tối đa 20 lần, mỗi 20 phút một đợt
+    assert (fac.BUSY_TRIES_MAX, fac.BUSY_PAUSE_SEC, fac.BUSY_BURST_WAIT) == (20, 60, 1200)
     assert (fac.BUSY_TRIES_MAX - 1) * fac.BUSY_PAUSE_SEC < fac.BUSY_BURST_WAIT
 
 
@@ -499,7 +499,7 @@ def test_burst_stops_before_window_closes_then_next_window(monkeypatch):
     rec, out, _ = fac.run_step({}, KEY, ADDR, t0, _get(), _post([busy] * 15, sent), sleep=slept.append,
                                log=lambda m: None, window=w)
     # chỉ gửi khi còn > SEND_MARGIN trước khi hết khung (1440 s)
-    n = sum(1 for k in range(15) if fac.in_window(t0 + k * fac.BUSY_PAUSE_SEC, w))
+    n = next(k for k in range(15) if not fac.in_window(t0 + k * fac.BUSY_PAUSE_SEC, w))   # lần đầu ra khỏi khung
     assert 1 < n < 15
     assert out == "busy-edge-keep-nonce:503" and len(sent) == n and len(slept) == n - 1
     assert rec["next_ts"] == CYCLE0 + 1200 + 840             # đầu khung kế tiếp của làn này
@@ -652,19 +652,19 @@ def _busy(wait_body=None, header=None, queue="busy"):
 
 
 def test_busy_pause_is_never_shorter_than_the_faucet_asks():
-    assert [fac.busy_pause(w)[0] for w in (None, 0, 1, 20, 21, 36, 60, 90)] == [20, 20, 20, 20, 21, 36, 60, 90]
+    assert [fac.busy_pause(w)[0] for w in (None, 0, 1, 20, 21, 36, 60, 90)] == [60, 60, 60, 60, 60, 60, 60, 90]
     assert "hẹn 1s" in fac.busy_pause(1)[1] and "không hẹn" in fac.busy_pause(None)[1]
 
 
 def test_burst_waits_what_the_faucet_asks(monkeypatch):
     monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "15")
     slept, logs, sent = [], [], []
-    ans = [_busy(28), _busy(header="33"), _busy(1), _busy(), _busy(queue="full", wait_body=45),
+    ans = [_busy(28), _busy(header="33"), _busy(1), _busy(), _busy(queue="full", wait_body=75),
            (503, {"reason": "indexer_unavailable", "retryAfterSeconds": 40}, None),
            (200, {"success": True, "amount": 10, "txHash": "0x1"}, None)]
     _, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post(ans, sent), sleep=slept.append, log=logs.append)
-    assert out == "claimed" and slept == [28, 33, 20, 20, 45, 40] and len(sent) == 7
-    assert "chờ 28s (faucet hẹn 28s)" in logs[0] and "không hẹn" in logs[3]
+    assert out == "claimed" and slept == [60, 60, 60, 60, 75, 60] and len(sent) == 7
+    assert "chờ 60s (faucet hẹn 28s)" in logs[0] and "không hẹn" in logs[3]
 
 
 def test_long_wait_ends_the_burst_and_is_honoured_next_time(monkeypatch):
@@ -672,7 +672,7 @@ def test_long_wait_ends_the_burst_and_is_honoured_next_time(monkeypatch):
     slept, sent = [], []
     rec, _, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([_busy(30), _busy(3000)], sent),
                              sleep=slept.append, log=lambda m: None)
-    assert slept == [30] and len(sent) == 2 and rec["next_ts"] == int(NOW) + 3030
+    assert slept == [60] and len(sent) == 2 and rec["next_ts"] == int(NOW) + 3060
     w, t0 = fac.claim_window("14-4"), 1_797_984_000 + 14 * 60                # 14 phút sau đầu chu kỳ: khung còn 10 phút
     slept, sent = [], []
     rec, _, _ = fac.run_step({}, KEY, ADDR, t0, _get(), _post([_busy(240)] * 15, sent), window=w,
@@ -716,7 +716,7 @@ def test_burst_waits_for_the_queue_to_open_before_every_send(monkeypatch):
     rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get_seq([op, shut, shut, op, shut, _lim(held=True), op]),
                                _post([_busy(31), (200, {"success": True, "txHash": "0x1", "amount": "10"}, None)], sent),
                                sleep=slept.append, log=logs.append)
-    assert out == "claimed" and len(sent) == 2 and slept == [10, 10, 31, 10, 10]
+    assert out == "claimed" and len(sent) == 2 and slept == [10, 10, 60, 10, 10]
     assert sent[0][1]["nonce"] == sent[1][1]["nonce"] and "[1/20]" in "".join(logs)   # lần hỏi không tính là lần gửi
     assert sum("đang đóng" in m for m in logs) == 3 and sum("mở lại" in m for m in logs) == 2
 
