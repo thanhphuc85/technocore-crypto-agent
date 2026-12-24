@@ -3810,6 +3810,17 @@ def _claim_wallet_txs(addr):
     return d if isinstance(d, list) else []
 
 
+def _claim_paid_since(addr, since_ts):
+    # FLOP đã trả miner từ lần nhận faucet trước (explorer testnet); lỗi đọc -> ném, caller cứ xin.
+    r = _explorer_get(f"{_explorer_base('testnet')}/api/compute-channels", params={"agent": addr, "limit": "50"},
+                     headers={"User-Agent": UA}, timeout=15)
+    r.raise_for_status()
+    d = r.json()
+    rows = d.get("data") if isinstance(d, dict) else d
+    import flop_agent_claim as fac
+    return fac.paid_total(rows, since_ts) if isinstance(rows, list) else None
+
+
 def testnet_claim_step(state: dict, private_key, now: float = None) -> str:
     """(GATED FLOP_FAUCET_AGENT_CLAIM) Nhận 10 FLOP testnet/ngày qua làn agent của faucet, ký bằng khoá ví (DID).
     Không ghi sổ cái; chỉ lưu lịch sử claim (bền qua KV) và báo Telegram khi nhận / khi bị từ chối lần đầu."""
@@ -3825,7 +3836,7 @@ def testnet_claim_step(state: dict, private_key, now: float = None) -> str:
         addr = flop_gateway.wallet_address(wk)
         rec, outcome, alert = fac.run_step(state.get(fac.KEY), wk, addr, time.time() if now is None else now,
                                            _claim_http_get, _claim_http_post, grants_fn=_claim_wallet_txs,
-                                           http_get_receipt=_claim_http_get_receipt,
+                                           http_get_receipt=_claim_http_get_receipt, spend_fn=_claim_paid_since,
                                            window=fac.env_window(), clock=time.time if now is None else None)
         if outcome == "wait":
             return outcome

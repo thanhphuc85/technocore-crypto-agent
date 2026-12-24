@@ -85,8 +85,7 @@ DONE_STATES = ("included", "finalized")
 # Nạp lại không còn chờ 24 giờ (xem docstring). Sau khi nhận: hẹn REFILL_RETRY rồi kiểm chi; chi chưa đủ -> SPEND_WAIT.
 REFILL_RETRY = 1800
 SPEND_WAIT = 900
-REFILL_MIN_SPEND = 0.425           # minerPaid (85% escrow của kênh PAID) tối thiểu từ lần nhận trước
-PAID_SHARE = 0.85                  # explorer danh sách kênh không kèm minerPaid -> ước 85% escrow
+REFILL_MIN_SPEND = fac.REFILL_MIN_SPEND
 
 
 def http_get_receipt(url: str, receipt: str):
@@ -192,18 +191,7 @@ def paid_since(address: str, since_ts: float):
                 rows = d.get("data") if isinstance(d, dict) else d
                 if not isinstance(rows, list):
                     return None
-                tot = 0.0
-                for x in rows:
-                    if not isinstance(x, dict) or x.get("paymentStatus") != "PAID":
-                        continue
-                    try:
-                        if int(x.get("updatedAt") or 0) // 1000 <= since_ts:
-                            continue
-                        paid = x.get("minerPaid")
-                        tot += int(paid) / 1e18 if paid else int(x.get("escrow") or 0) / 1e18 * PAID_SHARE
-                    except (TypeError, ValueError):
-                        continue
-                return tot
+                return fac.paid_total(rows, since_ts)
         except (requests.RequestException, ValueError):
             pass
         time.sleep(2 * (i + 1))

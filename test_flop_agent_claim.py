@@ -750,3 +750,56 @@ def test_single_send_mode_does_not_watch_the_queue(monkeypatch):
     calls, sent = [], []
     fac.run_step({}, KEY, ADDR, NOW, _get(limits=_lim(accepting=False), calls=calls), _post([_busy(30)], sent), sleep=lambda s: 1 / 0)
     assert len(sent) == 1 and sum(u.endswith("/limits") for u in calls) == 1
+
+
+# ---- 24/12: chưa chi đủ từ lần nhận trước -> không gửi ---------------------------------------------------------------
+def test_an_unspent_grant_is_not_claimed_again_until_enough_is_paid():
+    ok = (200, {"success": True, "amount": 10, "txHash": "0x1"}, None)
+    sent, calls, since, st = [], [], [], {"last_ok_ts": NOW - 2000}
+    rec, out, alert = fac.run_step(st, KEY, ADDR, NOW, _get(calls=calls), _post([ok], sent), grants_fn=lambda a: [],
+                                   spend_fn=lambda a, t: since.append(t) or 0.2)
+    assert out == "wait-spend:0.200" and alert is None and sent == [] and calls == [] and since == [NOW - 2000]
+    assert rec["next_ts"] == int(NOW) + fac.SPEND_RETRY and not rec.get("nonce")
+    rec, out, _ = fac.run_step(rec, KEY, ADDR, NOW + 400, _get(), _post([ok], sent), grants_fn=lambda a: [],
+                               spend_fn=lambda a, t: fac.REFILL_MIN_SPEND)
+    assert out == "claimed" and len(sent) == 1
+
+
+def test_a_grant_taken_by_the_home_lane_counts_as_the_last_grant():
+    since = []
+    out = fac.run_step({"last_ok_ts": NOW - 9000}, KEY, ADDR, NOW, _get(), _post([], []),
+                       grants_fn=lambda a: [_batch(int(NOW) - 600)], spend_fn=lambda a, t: since.append(t) or 0.0)[1]
+    assert out == "wait-spend:0.000" and since == [int(NOW) - 600]
+
+
+def test_the_spend_check_never_blocks_when_unsure():
+    ok = (200, {"success": True, "amount": 10, "txHash": "0x1"}, None)
+
+    def boom(*a):
+        raise OSError("503")
+    for rec, grants, spend in (({"last_ok_ts": NOW - 2000}, lambda a: [], boom),                 # explorer lỗi
+                               ({"last_ok_ts": NOW - 2000}, boom, lambda a, t: None),
+                               ({}, lambda a: [], lambda a, t: 0.0),                             # chưa từng nhận
+                               ({"last_ok_ts": NOW - fac.DAY - 5}, lambda a: [], lambda a, t: 0.0),
+                               ({"last_ok_ts": NOW - 2000, "nonce": str(int(NOW - 60) * 1000)}, lambda a: [],
+                                lambda a, t: 0.0)):                                              # yêu cầu dở dang
+        sent = []
+        assert fac.run_step(rec, KEY, ADDR, NOW, _get(), _post([ok], sent), grants_fn=grants, spend_fn=spend)[1] == "claimed"
+        assert len(sent) == 1
+
+
+def test_the_agent_passes_its_paid_channels_to_the_spend_check(monkeypatch):
+    import agent_cron as ac
+
+    class R:
+        def raise_for_status(self): pass
+        def json(self): return {"data": [{"paymentStatus": "PAID", "updatedAt": NOW * 1000, "escrow": str(10**18)},
+                                         {"paymentStatus": "LOCKED", "updatedAt": NOW * 1000, "escrow": str(10**18)}]}
+    monkeypatch.setattr(ac, "_explorer_get", lambda *a, **k: R())
+    assert abs(ac._claim_paid_since(ADDR, NOW - 5) - 0.85) < 1e-9 and ac._claim_paid_since(ADDR, NOW + 5) == 0.0
+    monkeypatch.setenv("FLOP_FAUCET_AGENT_CLAIM", "on")
+    seen = {}
+    monkeypatch.setattr(fac, "run_step", lambda *a, **k: seen.update(k) or ({}, "wait", None))
+    monkeypatch.setattr("flop_gateway.wallet_key", lambda k: KEY)
+    ac.testnet_claim_step({}, KEY)
+    assert seen["spend_fn"] is ac._claim_paid_since
