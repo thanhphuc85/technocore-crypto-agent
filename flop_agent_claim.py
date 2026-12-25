@@ -461,7 +461,10 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         return done(f"error-read:{type(e).__name__}", retry=NETWORK_RETRY)
     chain = chain if isinstance(chain, dict) else {}
     gen = str(chain.get("genesisHash") or "").lower()
-    if cs != 200 or chain.get("network") != "testnet" or gen != expected_genesis():
+    if cs != 200 or ls != 200 or not chain.get("network") or not gen or not isinstance(lim, dict):
+        # 25/12: faucet lỗi tạm (5xx / thân rỗng) từng bị ghi "chain-mismatch" và nghỉ 1 giờ -> đợt kế thử lại, giữ nonce.
+        return done(f"error-read:http {cs}/{ls}", retry=NETWORK_RETRY)
+    if chain.get("network") != "testnet" or gen != expected_genesis():
         # Faucet đổi mạng / genesis khác -> KHÔNG ký (ký là cam kết địa chỉ cho chuỗi đó).
         return done(f"chain-mismatch:{chain.get('network')}:{gen[:10]}", retry=3600)
     fau = (lim or {}).get("faucet") if isinstance(lim, dict) else None

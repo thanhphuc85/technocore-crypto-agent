@@ -65,6 +65,18 @@ def test_wrong_network_or_genesis_never_signs():
         assert out.startswith("chain-mismatch") and sent == [] and rec["next_ts"] == int(NOW) + 3600
 
 
+def test_a_faucet_error_is_not_a_wrong_network():
+    # 25/12 17:57Z: /chain trả lỗi tạm -> bị ghi "chain-mismatch" và nghỉ 1 giờ dù mạng không đổi.
+    ok = _get()
+    for bad, reply in (("/chain", (502, None)), ("/chain", (503, {"error": "x"})), ("/chain", (200, None)), ("/limits", (503, None)),
+                       ("/limits", (200, None))):
+        sent = []
+        get = lambda u, bad=bad, reply=reply: reply if u.endswith(bad) else ok(u)  # noqa: E731
+        rec, out, alert = fac.run_step({"nonce": str(int(NOW) * 1000)}, KEY, ADDR, NOW, get, _post([], sent))
+        assert out.startswith("error-read:http") and sent == [] and alert is None
+        assert rec["next_ts"] == int(NOW) + fac.NETWORK_RETRY and rec["nonce"] == str(int(NOW) * 1000)
+
+
 def test_closed_or_low_balance_faucet_waits_without_posting():
     sent = []
     lim = {"faucet": {"status": "low_balance", "agent": {"claimPath": "/v1/testnet/agent-claims"}}}
