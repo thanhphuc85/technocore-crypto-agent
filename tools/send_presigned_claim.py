@@ -61,7 +61,7 @@ BUSY_WAIT = 1200
 # TẮT (Variable FLOP_FAUCET_AGENT_CLAIM=off), không thì hai làn đè nonce nhau. Đặt FLOP_FAUCET_CLAIM_WINDOW=1-11 trên máy = như cũ.
 HOME_WINDOW = "all"
 WATCH_SEC = 1150                   # xong trước lượt lịch sau đúng 20 phút (tác vụ 5 phút một lần, bỏ qua khi lượt cũ còn chạy)
-WATCH_POLL_SEC = 15
+WATCH_POLL_SEC = 5                  # chủ ví 25/12 (trước 15): faucet đóng thì đọc /limits mỗi 5 giây để gửi sớm khi mở lại; chỉ đọc, KHÔNG gửi thêm đơn
 # 25/12 chiều (chủ ví): faucet còn mở thì cứ gửi tiếp, mỗi lần chờ đúng số giây faucet hẹn (thường 20-36), KHÔNG còn trần số lần mỗi 20 phút.
 # Không hẹn: PAUSE_SEC. Hẹn dưới WATCH_MIN: WATCH_MIN (khoảng nghỉ mỗi IP faucet công bố, ipCooldownMs). Dày hơn các mức từng bị Cloudflare chặn
 # (31 lần / 20 phút ngày 02/12, 22 lần / 18 phút ngày 03/12): bị 429 thì nghỉ đúng giờ được hẹn (thường 1 giờ) rồi mới gửi lại; số lần
