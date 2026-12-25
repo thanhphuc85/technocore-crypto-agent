@@ -1,4 +1,4 @@
-﻿# Đặt lịch Windows Task Scheduler: mỗi 30 phút chạy tools/send_presigned_claim.py (xin faucet testnet bằng chữ ký
+﻿# Đặt lịch Windows Task Scheduler: mỗi 5 phút chạy tools/send_presigned_claim.py (xin faucet testnet bằng chữ ký
 # đã ký sẵn — KHÔNG cần seed). Script tự bỏ qua khi chưa tới giờ, nên chạy dày cũng không gửi thừa yêu cầu.
 #
 # Chạy một lần trong PowerShell (không cần quyền admin), từ thư mục repo:
@@ -23,12 +23,12 @@ if (-not (Test-Path (Join-Path $env:USERPROFILE ".flop-faucet\faucet_presigned.j
 # cmd /c để ghi nhật ký (stdout + stderr) nối vào claim.log; PYTHONIOENCODING để tiếng Việt không vỡ.
 $Arg = "/c set PYTHONIOENCODING=utf-8 && `"$Python`" `"$Script`" >> `"$Log`" 2>&1"
 $Action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument $Arg -WorkingDirectory $Repo
-$Trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 30)
+$Trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)
 $Settings = New-ScheduledTaskSettingsSet -WakeToRun -StartWhenAvailable -MultipleInstances IgnoreNew `
-    -ExecutionTimeLimit (New-TimeSpan -Minutes 15) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    -ExecutionTimeLimit (New-TimeSpan -Minutes 25) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 
 Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings `
     -Description "Gửi yêu cầu xin faucet FLOP testnet đã ký sẵn khi tới giờ (không lưu seed)." -Force | Out-Null
 
-Write-Host "Đã đặt lịch '$TaskName': mỗi 30 phút, đánh thức máy nếu đang ngủ, chạy bù nếu lỡ giờ."
+Write-Host "Đã đặt lịch '$TaskName': mỗi 5 phút, đánh thức máy nếu đang ngủ, chạy bù nếu lỡ giờ."
 Write-Host "Nhật ký: $Log"

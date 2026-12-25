@@ -1,6 +1,6 @@
 """Gửi MỘT yêu cầu xin faucet testnet đã ký sẵn (tools/presign_faucet.py) khi tới giờ — chạy theo lịch trên máy nhà.
 
-Không cần seed. Mỗi lần chạy (Task Scheduler mỗi 30 phút):
+Không cần seed. Mỗi lần chạy (Task Scheduler mỗi 5 phút; một lượt canh faucet gần 20 phút, xem HOME_WINDOW):
 1. Chưa tới `next_ts` (giờ hẹn: REFILL_RETRY sau lần nhận, hoặc giờ faucet hẹn) -> thoát ngay, KHÔNG gọi faucet.
 2. LUẬT MỚI (faucet.flop.network, 11/12): "Qualifying refills have no address cooldown" — nạp lại cần >= 0.425 FLOP
    minerPaid đã chốt SAU lần nhận trước, nhận 2x số đã chi (tối thiểu 10, trần 1000 / 24 giờ cuộn). Ví đã nhận trong 24
@@ -56,7 +56,15 @@ BUSY_WAIT = 1200
 # KHUNG GIỜ (chủ ví 13/12, đổi 23/12, xem flop_agent_claim.claim_window): máy nhà chỉ GỬI yêu cầu xin ở phút 1..11 của mỗi chu kỳ
 # 20 phút (UTC) — tác vụ phải chạy ở :01:29 / :21:29 / :41:29 mới đủ 9 lần x 60 giây (chạy :04:29 chỉ 6); chữ ký sẵn :04/:24/:44Z (ký lại 14/12) luôn rơi vào khung
 # này. Làn Actions dùng phần còn lại (Variable FLOP_FAUCET_CLAIM_WINDOW=9-1). Biến môi trường cùng tên trên máy đổi được.
-HOME_WINDOW = "1-11"
+# CANH LIÊN TỤC (chủ ví 25/12, thay khung 1-11): đo từng phút 24 giờ, faucet chỉ phát ~9% thời gian, đa số đợt 1-5 phút, và khung 1-11
+# chỉ phủ 43% số đó. "all" = mỗi lượt canh /limits gần trọn 20 phút, faucet mở mới gửi, vẫn 60 giây một lần và tối đa WATCH_SENDS lần
+# trong MỌI 20 phút liền nhau (nhớ trong file trạng thái, tính cả lượt trước) vì 22 lần / 18 phút từng bị chặn 1 giờ. Làn Actions phải
+# TẮT (Variable FLOP_FAUCET_AGENT_CLAIM=off), không thì hai làn đè nonce nhau. Đặt FLOP_FAUCET_CLAIM_WINDOW=1-11 trên máy = như cũ.
+HOME_WINDOW = "all"
+WATCH_SEC = 1150                   # xong trước lượt lịch sau đúng 20 phút (tác vụ 5 phút một lần, bỏ qua khi lượt cũ còn chạy)
+WATCH_POLL_SEC = 15
+WATCH_SENDS, WATCH_SPAN = 10, 1200
+WATCH_RETRY = 240                  # đọc lỗi / chưa chi đủ: lượt lịch kế (5 phút) xem lại
 STALE_SLOT_SEC = 6 * 3600          # khung đã quá giờ lâu hơn chừng này thì bỏ qua (dùng khung mới hơn)
 # Cloudflare trước faucet chặn theo IP (429 trang HTML, "error code: 1015") khi gửi dày: KHÔNG phải faucet từ chối
 # (yêu cầu chưa tới faucet) -> giữ nguyên nonce, nghỉ chừng này rồi thử lại. Testnet 01/12 08:38Z: faucet trả 503
@@ -247,9 +255,13 @@ def _next_slot(doc: dict, state: dict, now: float):
 
 
 def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs_fn=wallet_txs, sleep=time.sleep,
-        log=print, get_receipt=http_get_receipt, spend_fn=paid_since, window=None, clock=None) -> str:
+        log=print, get_receipt=http_get_receipt, spend_fn=paid_since, window=None, clock=None, watch=False, save=None) -> str:
     """Một lượt; sửa `state` tại chỗ; trả kết quả ngắn. `window` (fac.claim_window) = chỉ GỬI yêu cầu xin trong khung;
-    `clock()` = giờ thật trong đợt (mặc định now + giây đã ngủ)."""
+    `clock()` = giờ thật trong đợt (mặc định now + giây đã ngủ). `watch` = canh gần trọn 20 phút (WATCH_SEC), bỏ qua `window`;
+    `save()` = ghi trạng thái ngay (trước khi gửi, sau khi có biên nhận) để lượt bị ngắt không gửi dồn hay mất biên nhận."""
+    if watch:
+        window = None
+    save = save or (lambda: None)
     addr, gen = doc.get("address") or "", str(doc.get("genesis") or "").lower()
     if now < int(state.get("next_ts") or 0):
         return "wait"
@@ -267,14 +279,14 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
     if last and now - last < fac.DAY and not state.get("pending"):
         spent = spend_fn(addr, last)
         if spent is not None and spent < REFILL_MIN_SPEND:
-            state["next_ts"] = now + SPEND_WAIT
+            state["next_ts"] = now + (WATCH_RETRY if watch else SPEND_WAIT)
             return f"wait-spend:{spent:.3f}"               # chưa chi đủ từ lần nhận trước: chưa xin
     base = fac.base_url()
     try:
         cs, chain = get(f"{base}/chain")
         ls, lim = get(f"{base}/limits")
     except Exception as e:
-        state["next_ts"] = now + TRANSIENT_WAIT
+        state["next_ts"] = now + (WATCH_RETRY if watch else TRANSIENT_WAIT)
         return f"error-read:{type(e).__name__}"
     chain = chain if isinstance(chain, dict) else {}
     if cs != 200 or chain.get("network") != "testnet" or str(chain.get("genesisHash") or "").lower() != gen \
@@ -316,11 +328,33 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         sleep(sec)
         slept += sec
 
+    def recent_sends():
+        return [x for x in state.get("sent") or [] if isinstance(x, (int, float)) and t_now() - WATCH_SPAN < x <= t_now()]
+
+    def hold():
+        """Còn bao nhiêu giây mới được gửi: giờ faucet hẹn / nhịp 60 giây, và trần WATCH_SENDS lần mỗi WATCH_SPAN giây."""
+        rs, until = recent_sends(), float(state.get("hold_until") or 0)
+        if until - t_now() > fac.WAIT_MAX:                  # đồng hồ máy từng chạy sai
+            until = 0
+        if len(rs) >= WATCH_SENDS:
+            until = max(until, rs[-WATCH_SENDS] + WATCH_SPAN)
+        return max(0, int(until - t_now() + 0.999))
+
     def can_wait(sec):
+        if watch:
+            return t_now() + sec - now < WATCH_SEC
         return fac.in_window(t_now() + sec, window) if window is not None else slept + sec < BUSY_WAIT
 
+    shut = ""
     for i in range(TRIES):
-        shut = fac.wait_open(lambda: get(f"{base}/limits"), nap, can_wait, log)
+        h = hold() if watch else 0
+        if h:
+            if not can_wait(h):
+                if i == 0 and not resumed:
+                    state.pop("pending", None)            # chữ ký này chưa gửi lần nào
+                break
+            nap(h)
+        shut = fac.wait_open(lambda: get(f"{base}/limits"), nap, can_wait, log, WATCH_POLL_SEC if watch else fac.OPEN_POLL_SEC)
         if shut:                                          # đóng tới hết khung: không gửi, đợt kế canh tiếp
             log(f"faucet vẫn đóng ({shut}) — hết đợt, đã gửi {i} lần")
             if i == 0 and not resumed:
@@ -330,6 +364,10 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             req = {"address": addr, "nonce": c["nonce"], "signature": c["signature"]}
             if use_async:
                 req["async"] = True
+            if watch:
+                state["sent"] = [*recent_sends(), t_now()][-WATCH_SENDS:]
+                state["hold_until"] = t_now() + PAUSE_SEC
+                save()
             st, body, hdr = post(f"{base}{path}", req)
         except Exception as e:
             st, body, hdr = 0, {"reason": type(e).__name__}, {}
@@ -345,6 +383,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             # Làn async: faucet đã giữ chỗ cho nonce này -> giữ biên nhận (trong file trạng thái), hỏi trạng thái.
             state["receipt"] = body["receipt"]
             state.pop("unclear_ts", None)
+            save()
             log(f"faucet nhận yêu cầu async (202 {str(body.get('status') or '')[:20]}) — chờ kết quả")
             out = follow_receipt(state, now, status_url, get_receipt=get_receipt, sleep=sleep, log=log,
                                  first_wait=wait or POLL_MIN_SEC, slept=slept)
@@ -380,6 +419,9 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             pause, why = fac.busy_pause(wait)             # 60 giây, hoặc lâu hơn nếu faucet hẹn lâu hơn
             log(f"[{i + 1}/{TRIES}] faucet bận ({st} {detail}) — chờ {pause}s ({why}), {swap or 'giữ nguyên nonce'}")
             last_wait = wait or 0
+            if watch:
+                state["hold_until"] = t_now() + pause       # vòng sau chờ đủ rồi mới xem faucet còn mở không
+                continue
             if i < TRIES - 1:
                 if window is not None and not fac.in_window(t_now() + pause, window):
                     break                                 # khung sắp hết: dừng đợt, nhường làn Actions
@@ -419,6 +461,9 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         state["last_refusal"] = f"{st}:{reason}"
         return f"refused:{st}:{reason}"
     # vẫn bận sau cả đợt: lượt lịch sau thử lại CÙNG nonce — có khung: đầu khung kế tiếp; không: BUSY_WAIT từ đầu đợt
+    if watch:                                               # canh tiếp ở lượt lịch kế; nhịp gửi giữ trong sent / hold_until
+        state["next_ts"] = int(t_now())
+        return "queue-closed" if shut else "busy-retry-later"
     nxt = fac.next_window_start(t_now(), window) if window is not None else now + BUSY_WAIT
     state["next_ts"] = max(nxt, now + slept + last_wait)    # không gửi sớm hơn giờ faucet hẹn
     return "queue-closed" if shut else "busy-retry-later"
@@ -436,8 +481,9 @@ def main(argv=None):
     sf = f.with_name(f.stem + "_state.json")
     state = _load(sf, {})
     state = state if isinstance(state, dict) else {}
-    out = run(doc, state, time.time(), window=fac.claim_window(os.environ.get("FLOP_FAUCET_CLAIM_WINDOW", HOME_WINDOW)),
-              clock=time.time)
+    raw = (os.environ.get("FLOP_FAUCET_CLAIM_WINDOW") or HOME_WINDOW).strip().lower()
+    out = run(doc, state, time.time(), window=fac.claim_window(raw), clock=time.time, watch=raw == "all",
+              save=lambda: _save(sf, state))
     state["used"] = list(state.get("used") or [])[-400:]
     state["last_outcome"], state["at"] = out, int(time.time())
     _save(sf, state)

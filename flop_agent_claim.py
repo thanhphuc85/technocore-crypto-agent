@@ -174,7 +174,7 @@ def closed_reason(lim) -> str:
     return ", ".join(why)
 
 
-def wait_open(fetch, nap, can_wait, log) -> str:
+def wait_open(fetch, nap, can_wait, log, poll: int = OPEN_POLL_SEC) -> str:
     """Chờ tới khi faucet nhận yêu cầu. `fetch() -> (status, /limits)`, `nap(giây)`, `can_wait(giây)` = còn giờ để chờ thêm.
     -> '' = gửi được (đang mở / không đọc được /limits); lý do đóng = hết giờ mà vẫn đóng."""
     said = None
@@ -188,12 +188,12 @@ def wait_open(fetch, nap, can_wait, log) -> str:
             if said:
                 log("[claim] faucet mở lại — gửi")
             return ""
-        if not can_wait(OPEN_POLL_SEC):
+        if not can_wait(poll):
             return why
         if why != said:
-            log(f"[claim] faucet đang đóng ({why}) — chờ mở, hỏi lại mỗi {OPEN_POLL_SEC}s")
+            log(f"[claim] faucet đang đóng ({why}) — chờ mở, hỏi lại mỗi {poll}s")
             said = why
-        nap(OPEN_POLL_SEC)
+        nap(poll)
 
 
 def _new_nonce(rec: dict, now: float) -> str:
