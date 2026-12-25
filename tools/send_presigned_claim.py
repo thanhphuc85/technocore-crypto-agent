@@ -63,10 +63,10 @@ BUSY_WAIT = 1200
 HOME_WINDOW = "all"
 WATCH_SEC = 1150                   # xong trước lượt lịch sau đúng 20 phút (tác vụ 5 phút một lần, bỏ qua khi lượt cũ còn chạy)
 WATCH_POLL_SEC = 15
-# 25/12 (chủ ví): lúc faucet mở, 10 giây gửi một lần (đúng ipCooldownMs faucet công bố), không theo giờ hẹn 20-35 giây của câu "bận ở
+# 25/12 (chủ ví): lúc faucet mở, 20 giây gửi một lần (faucet công bố nghỉ tối thiểu 10 giây mỗi IP), không theo giờ hẹn 20-35 giây của câu "bận ở
 # cổng" (yêu cầu chưa tới faucet). Nhật ký 21-24/12: được nhận ở lần gửi thứ 1-15, giữa là 4-5, mà mỗi lần mở chỉ 1-5 phút -> nhịp 60 giây
-# không kịp. Câu bận khác, hoặc hẹn lâu hơn WATCH_HINT_MAX: vẫn chờ như cũ. Trần 15 lần / 20 phút: mức 12-22/12 đã chạy mà không bị chặn.
-WATCH_PAUSE, WATCH_HINT_MAX = 10, 60
+# không kịp; nhịp 10 giây (thử 02:22Z) hết 15 lần trong 2,5 phút khi faucet còn mở, 20 giây trải được ~5 phút. Câu bận khác, hoặc hẹn lâu hơn WATCH_HINT_MAX: vẫn chờ như cũ. Trần 15 lần / 20 phút: mức 12-22/12 đã chạy mà không bị chặn.
+WATCH_PAUSE, WATCH_HINT_MAX = 20, 60
 WATCH_SENDS, WATCH_SPAN = 15, 1200
 WATCH_RETRY = 240                  # đọc lỗi / chưa chi đủ: lượt lịch kế (5 phút) xem lại
 STALE_SLOT_SEC = 6 * 3600          # khung đã quá giờ lâu hơn chừng này thì bỏ qua (dùng khung mới hơn)
