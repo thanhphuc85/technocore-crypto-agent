@@ -93,6 +93,12 @@ REFUSE_WAIT_BY_REASON = {"transfer_failed": 3600, "transfer_preparation_failed":
 POLL_MIN_SEC = 10                  # nhịp hỏi trạng thái tối thiểu (Retry-After nhỏ hơn thì vẫn chờ chừng này)
 POLL_MAX_SEC = 60                  # Retry-After lớn hơn thì lượt này dừng, lượt lịch sau (5 phút) hỏi tiếp
 POLL_TRIES = 8                     # tối đa số lần hỏi trong một lượt (~1–8 phút), còn chờ thì lượt sau hỏi tiếp
+# 502 KHÔNG kèm lý do khi hỏi biên nhận: Cloudflare thay nội dung 502 của faucet bằng trang lỗi của nó, nên mất chữ "transfer_failed".
+# Kiểm 25/12: cùng một giây, biên nhận lạ -> 404 của faucet, biên nhận của mình -> 502; llms.txt: ở đường này 502 = transfer_failed,
+# "final and unpaid: sign a higher nonce". Giữ chữ ký cũ là mất lượt: 24-25/12 gửi lại nó được nhận 5 lần, hỏng cả 5, trong khi chữ ký
+# mới của cùng ví (20:16Z, 23:31Z) có tiền sau ~1 phút. Nên: còn 502 sau chừng này (lần hỏi thứ hai, /chain và /limits vẫn đọc được) thì
+# bỏ chữ ký cũ, dùng chữ ký mới hơn; chưa có cái mới thì như trước (sau UNCLEAR_MAX gửi lại cùng nonce).
+RENEW_AFTER = 240
 POLL_ERROR_WAIT = 300              # hỏi trạng thái lỗi mạng / 5xx khác: giữ biên nhận, thử lại sau chừng này
 DONE_STATES = ("included", "finalized")
 # Nạp lại không còn chờ 24 giờ (xem docstring). Sau khi nhận: hẹn REFILL_RETRY rồi kiểm chi; chi chưa đủ -> SPEND_WAIT.
@@ -121,7 +127,7 @@ def _granted(state: dict, nonce: str, now: float, tx: str) -> None:
 
 
 def follow_receipt(state: dict, now: float, url: str, *, get_receipt=http_get_receipt, sleep=time.sleep,
-                   first_wait=None, log=print, slept: int = 0):
+                   first_wait=None, log=print, slept: int = 0, newer=None):
     """Hỏi trạng thái biên nhận async đang giữ. -> kết quả ngắn, hoặc None nếu biên nhận không còn dùng được
     (401/404: bỏ biên nhận, gửi lại CÙNG nonce — faucet hứa cùng nonce không trả hai lần)."""
     receipt, nonce = state.get("receipt"), state.get("pending")
@@ -164,6 +170,14 @@ def follow_receipt(state: dict, now: float, url: str, *, get_receipt=http_get_re
             wait = fac._wait_s(hdr, body) or POLL_MIN_SEC
             log(f"[{i + 1}/{POLL_TRIES}] faucet đang xử lý (async {status or st}) — chờ {max(POLL_MIN_SEC, wait)}s")
             continue
+        first = state.get("unclear_ts")
+        if st == 502 and isinstance(first, (int, float)) and now + slept - first >= RENEW_AFTER and newer is not None and newer():
+            state.setdefault("used", []).append(nonce)
+            for k in ("pending", "receipt", "busy_nonce", "unclear_ts"):
+                state.pop(k, None)
+            state["last_refusal"] = "502:unclear-new-signature"
+            log(f"biên nhận vẫn 502 sau {int(now + slept - first) // 60} phút ({note}) — coi là chuyển tiền hỏng, dùng chữ ký mới hơn")
+            return None
         if fac.receipt_unclear(state, now + slept):                # hỏi mãi không rõ: gửi lại CÙNG nonce
             state.pop("receipt", None)
             state.pop("unclear_ts", None)
@@ -307,7 +321,8 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
     use_async = chain.get("asyncClaims") is True
     status_url = f"{base}{path.rstrip('/')}/status"
     if state.get("receipt") and state.get("pending"):
-        out = follow_receipt(state, now, status_url, get_receipt=get_receipt, sleep=sleep, log=log)
+        out = follow_receipt(state, now, status_url, get_receipt=get_receipt, sleep=sleep, log=log, newer=lambda: pick(
+            doc, {**state, "pending": None, "used": [*(state.get("used") or []), state["pending"]]}, now) is not None)
         if out is not None:
             return out
     c = pick(doc, state, now)
