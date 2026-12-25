@@ -655,14 +655,14 @@ def test_home_watch_misses_no_opening_longer_than_a_minute():
     assert hit == set(range(1, 30)) and all(o for _, _, o in w.sent)
 
 
-def test_home_watch_never_exceeds_the_send_limit_across_runs():
-    assert (sp.WATCH_SENDS, sp.WATCH_SPAN) == (15, 1200)                      # 22 lần / 18 phút từng bị Cloudflare chặn 1 giờ
-    w = _World([(0, 10 ** 9)])
+def test_home_watch_keeps_sending_for_as_long_as_the_faucet_stays_open():
+    w = _World([(0, 10 ** 9)], headers={"Retry-After": "27"})
     w.day(6 * 3600)
     ts = [a for a, _, _ in w.sent]
-    assert min(b - a for a, b in zip(ts, ts[1:])) >= sp.WATCH_PAUSE == 10
-    assert max(sum(a <= x < a + sp.WATCH_SPAN for x in ts) for a in ts) == sp.WATCH_SENDS
-    assert len(ts) >= 6 * 3 * sp.WATCH_SENDS * 0.9                           # vẫn dùng gần hết số lần cho phép
+    gaps = [b - a for a, b in zip(ts, ts[1:])]
+    assert min(gaps) == 27 and max(gaps) <= 27 + 75                           # không có trần số lần; hở nhất là lúc giao lượt
+    assert len(ts) >= 6 * 3600 / 27 * 0.93
+    assert len(w.st["sent"]) <= 3600 / 27 + 1                                 # file trạng thái không phình
 
 
 def test_home_watch_waits_as_long_as_the_faucet_asks_even_across_runs():
@@ -672,22 +672,39 @@ def test_home_watch_waits_as_long_as_the_faucet_asks_even_across_runs():
     assert len(ts) >= 8 and min(b - a for a, b in zip(ts, ts[1:])) >= 900
 
 
-def test_home_watch_sends_every_10s_only_while_the_faucet_is_open():
-    w = _World([(100, 160), (700, 745)], headers={"Retry-After": "27"})        # faucet hẹn 27 giây ở cổng: vẫn 10 giây một lần
+def test_home_watch_sends_only_while_the_faucet_is_open():
+    w = _World([(100, 220), (700, 790)], headers={"Retry-After": "27"})
     w.run()
     first, second = [a for a, _, _ in w.sent if a < 400], [a for a, _, _ in w.sent if a > 400]
-    assert all(o for _, _, o in w.sent) and len(first) >= 5 and len(second) >= 3
-    assert {b - a for x in (first, second) for a, b in zip(x, x[1:])} == {10.0}
+    assert all(o for _, _, o in w.sent) and len(first) >= 4 and len(second) >= 3
+    assert {b - a for x in (first, second) for a, b in zip(x, x[1:])} == {27.0}
     assert len({n for _, n, _ in w.sent}) == 1                                # cùng một chữ ký
 
 
-def test_home_watch_keeps_the_slow_pace_for_any_other_busy_answer():
-    for ans, hint, gap in [((503, {"reason": "indexer_unavailable"}), "27", 60), ((503, {"reason": "faucet_busy"}), "27", 60), ((502, None), "5", 60),
-                           ((503, {"reason": "faucet_busy", "queue": "busy"}), "90", 90)]:
-        w = _World([(0, 10 ** 9)], answer=ans, headers={"Retry-After": hint})
+def test_home_watch_waits_exactly_what_each_busy_answer_asks():
+    busy = {"reason": "faucet_busy", "queue": "busy"}
+    for ans, hint, gap in [((503, busy), "22", 22), ((503, busy), "36", 36), ((503, busy), "90", 90), ((503, busy), "1", 10), ((503, busy), None, 60),
+                           ((503, {"reason": "indexer_unavailable"}), "27", 27), ((502, None), None, 60)]:
+        w = _World([(0, 10 ** 9)], answer=ans, headers={"Retry-After": hint} if hint else {})
         w.run()
         ts = [a for a, _, _ in w.sent]
-        assert len(ts) >= 5 and {b - a for a, b in zip(ts, ts[1:])} == {float(gap)}, ans
+        assert len(ts) >= 1100 // gap and {b - a for a, b in zip(ts, ts[1:])} == {float(gap)}, (ans, hint)
+
+
+def test_home_watch_rests_as_long_as_cloudflare_asks_and_logs_the_rate():
+    w = _World([(0, 10 ** 9)], headers={"Retry-After": "27"})
+    w.run()
+    n = len(w.sent)
+    w.answer, w.headers = (429, None), {"Retry-After": "3600"}
+    w.t = float(W0 + 1200)
+    assert w.run() == "edge-rate-limited:429" and len(w.sent) == n + 1
+    at = w.sent[-1][0]
+    assert any(f"{n + 1} lần trong 1 giờ" in m for m in w.logs)
+    w.answer, w.headers = (503, {"reason": "faucet_busy", "queue": "busy"}), {"Retry-After": "27"}
+    for k in range(5, 30):
+        w.t = max(w.t, float(W0 + 300 * k))
+        w.run()
+    assert w.sent[n + 1][0] >= at + 3600 and w.sent[n + 1][1] == w.sent[0][1]  # nghỉ đủ 1 giờ, vẫn chữ ký cũ
 
 
 def test_home_watch_saves_before_sending_and_keeps_the_receipt():
