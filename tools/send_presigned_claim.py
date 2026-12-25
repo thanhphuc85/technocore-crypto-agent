@@ -57,13 +57,17 @@ BUSY_WAIT = 1200
 # 20 phút (UTC) — tác vụ phải chạy ở :01:29 / :21:29 / :41:29 mới đủ 9 lần x 60 giây (chạy :04:29 chỉ 6); chữ ký sẵn :04/:24/:44Z (ký lại 14/12) luôn rơi vào khung
 # này. Làn Actions dùng phần còn lại (Variable FLOP_FAUCET_CLAIM_WINDOW=9-1). Biến môi trường cùng tên trên máy đổi được.
 # CANH LIÊN TỤC (chủ ví 25/12, thay khung 1-11): đo từng phút 24 giờ, faucet chỉ phát ~9% thời gian, đa số đợt 1-5 phút, và khung 1-11
-# chỉ phủ 43% số đó. "all" = mỗi lượt canh /limits gần trọn 20 phút, faucet mở mới gửi, vẫn 60 giây một lần và tối đa WATCH_SENDS lần
+# chỉ phủ 43% số đó. "all" = mỗi lượt canh /limits gần trọn 20 phút, faucet mở mới gửi, WATCH_PAUSE giây một lần và tối đa WATCH_SENDS lần
 # trong MỌI 20 phút liền nhau (nhớ trong file trạng thái, tính cả lượt trước) vì 22 lần / 18 phút từng bị chặn 1 giờ. Làn Actions phải
 # TẮT (Variable FLOP_FAUCET_AGENT_CLAIM=off), không thì hai làn đè nonce nhau. Đặt FLOP_FAUCET_CLAIM_WINDOW=1-11 trên máy = như cũ.
 HOME_WINDOW = "all"
 WATCH_SEC = 1150                   # xong trước lượt lịch sau đúng 20 phút (tác vụ 5 phút một lần, bỏ qua khi lượt cũ còn chạy)
 WATCH_POLL_SEC = 15
-WATCH_SENDS, WATCH_SPAN = 10, 1200
+# 25/12 (chủ ví): lúc faucet mở, 10 giây gửi một lần (đúng ipCooldownMs faucet công bố), không theo giờ hẹn 20-35 giây của câu "bận ở
+# cổng" (yêu cầu chưa tới faucet). Nhật ký 21-24/12: được nhận ở lần gửi thứ 1-15, giữa là 4-5, mà mỗi lần mở chỉ 1-5 phút -> nhịp 60 giây
+# không kịp. Câu bận khác, hoặc hẹn lâu hơn WATCH_HINT_MAX: vẫn chờ như cũ. Trần 15 lần / 20 phút: mức 12-22/12 đã chạy mà không bị chặn.
+WATCH_PAUSE, WATCH_HINT_MAX = 10, 60
+WATCH_SENDS, WATCH_SPAN = 15, 1200
 WATCH_RETRY = 240                  # đọc lỗi / chưa chi đủ: lượt lịch kế (5 phút) xem lại
 STALE_SLOT_SEC = 6 * 3600          # khung đã quá giờ lâu hơn chừng này thì bỏ qua (dùng khung mới hơn)
 # Cloudflare trước faucet chặn theo IP (429 trang HTML, "error code: 1015") khi gửi dày: KHÔNG phải faucet từ chối
@@ -332,7 +336,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         return [x for x in state.get("sent") or [] if isinstance(x, (int, float)) and t_now() - WATCH_SPAN < x <= t_now()]
 
     def hold():
-        """Còn bao nhiêu giây mới được gửi: giờ faucet hẹn / nhịp 60 giây, và trần WATCH_SENDS lần mỗi WATCH_SPAN giây."""
+        """Còn bao nhiêu giây mới được gửi: giờ faucet hẹn / nhịp gửi, và trần WATCH_SENDS lần mỗi WATCH_SPAN giây."""
         rs, until = recent_sends(), float(state.get("hold_until") or 0)
         if until - t_now() > fac.WAIT_MAX:                  # đồng hồ máy từng chạy sai
             until = 0
@@ -366,7 +370,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
                 req["async"] = True
             if watch:
                 state["sent"] = [*recent_sends(), t_now()][-WATCH_SENDS:]
-                state["hold_until"] = t_now() + PAUSE_SEC
+                state["hold_until"] = t_now() + WATCH_PAUSE
                 save()
             st, body, hdr = post(f"{base}{path}", req)
         except Exception as e:
@@ -417,6 +421,8 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             return "edge-rate-limited:429"
         if reason not in fac.FINAL_FAILURES and (st >= 500 or st == 0 or reason in ("retry_later", "indexer_unavailable", "grant_pending", "faucet_busy")):
             pause, why = fac.busy_pause(wait)             # 60 giây, hoặc lâu hơn nếu faucet hẹn lâu hơn
+            if watch and detail.endswith(" edge") and (wait or 0) <= WATCH_HINT_MAX:
+                pause = WATCH_PAUSE
             log(f"[{i + 1}/{TRIES}] faucet bận ({st} {detail}) — chờ {pause}s ({why}), {swap or 'giữ nguyên nonce'}")
             last_wait = wait or 0
             if watch:
