@@ -424,9 +424,9 @@ def test_long_retry_after_defers_to_the_next_scheduled_run():
     assert out == "async-pending" and st["next_ts"] == now + 600 and st["receipt"] == "r"
 
 
-def test_busy_cadence_one_send_a_minute():
-    # chủ ví 25/12: 60 giây gửi một lần, tối đa 20 lần, mỗi 20 phút một đợt; đợt phải xong trước giờ đợt kế
-    assert (sp.TRIES, sp.PAUSE_SEC, sp.BUSY_WAIT) == (20, 60, 1200)
+def test_busy_cadence_15_sends_20_seconds_apart():
+    # chủ ví 25/12 tối: 15 lần cách nhau 20 giây, mỗi 20 phút một đợt; đợt phải xong trước giờ đợt kế
+    assert (sp.TRIES, sp.PAUSE_SEC, sp.BUSY_WAIT) == (15, 20, 1200)
     assert (sp.TRIES - 1) * sp.PAUSE_SEC < sp.BUSY_WAIT
 
 
@@ -436,13 +436,16 @@ HOME_W = fac.claim_window("4-14")                             # khung mẫu cho 
 
 
 def test_home_window_matches_task_schedule_and_presigned_slots():
-    w = fac.claim_window("1-11")                               # đặt FLOP_FAUCET_CLAIM_WINDOW=1-11 trên máy: cách cũ
-    assert w == (60, 660)
+    w = fac.claim_window("1-11")                               # mặc định của máy nhà; làn Actions 11-1
+    assert w == (60, 660) and sp.HOME_WINDOW == "1-11"
+    gh = fac.claim_window("11-1")                              # hai làn không bao giờ cùng được gửi
+    assert not any(fac.in_window(DAY0 + s, w) and fac.in_window(DAY0 + s, gh) for s in range(1200))
     for h in range(24):                                        # chữ ký HH:05Z và lượt :01:29 / :21:29 / :41:29
         assert fac.in_window(DAY0 + h * 3600 + 5 * 60, w)
         assert fac.in_window(DAY0 + h * 3600 + 60 + 29, w)
-    # bắt đầu :01:29, 60 giây một lần: khung (tới phút 11) chứa đúng 9 lần, lần thứ 10 sát giờ đóng nên không gửi
-    assert [fac.in_window(DAY0 + 60 + 29 + k * sp.PAUSE_SEC, w) for k in (0, 8, 9)] == [True, True, False]
+    # bắt đầu :01:29, 20 giây một lần: cả 15 lần nằm trong khung; :06:29 (lượt đầu bị lỡ) còn 12 lần
+    assert all(fac.in_window(DAY0 + 60 + 29 + k * sp.PAUSE_SEC, w) for k in range(sp.TRIES))
+    assert sum(fac.in_window(DAY0 + 6 * 60 + 29 + k * sp.PAUSE_SEC, w) for k in range(sp.TRIES)) == 12
 
 
 def test_home_outside_window_sends_nothing():
@@ -455,7 +458,7 @@ def test_home_outside_window_sends_nothing():
 
 def test_home_burst_stops_at_window_end_then_next_window():
     sent, naps, st = [], [], {}
-    now = DAY0 + 20 * 3600 + 11 * 60                           # phút 11: còn 3 phút khung
+    now = DAY0 + 20 * 3600 + 12 * 60                           # phút 12: còn 2 phút khung
     out = sp.run(_doc(), st, now, get=_get, post=_post([(503, {"reason": "faucet_busy"})] * sp.TRIES, sent),
                  txs_fn=lambda a: [], sleep=naps.append, log=lambda m: None, window=HOME_W)
     n = next(k for k in range(sp.TRIES) if not fac.in_window(now + k * sp.PAUSE_SEC, HOME_W))   # lần đầu ra khỏi khung
@@ -588,15 +591,15 @@ def test_home_post_answered_502_transfer_failed_is_not_resent_in_the_burst():
     assert st["next_ts"] == now + 3600
 
 
-# --- Chờ đúng số giây faucet hẹn, tối thiểu 20 (23/12) ---
+# --- 20 giây một lần; faucet hẹn trên 60 giây thì chờ đủ (25/12 tối) ---
 
 def test_home_burst_waits_what_the_faucet_asks():
     now, sent, naps, logs, st = DAY0 + 20 * 3600, [], [], [], {}
     ans = [(503, {"reason": "faucet_busy", "queue": "busy", "retryAfterSeconds": w}) for w in (31, 28, 1)]
     ans += [(503, {"reason": "faucet_busy"}), (200, {"success": True, "txHash": "0x1"})]
     out = sp.run(_doc(), st, now, get=_get, post=_post(ans, sent), txs_fn=lambda a: [], sleep=naps.append, log=logs.append)
-    assert out.startswith("claimed") and naps == [60, 60, 60, sp.PAUSE_SEC] and len({b["nonce"] for b in sent}) == 1
-    assert "chờ 60s (faucet hẹn 31s)" in logs[0] and "không hẹn" in logs[3]
+    assert out.startswith("claimed") and naps == [20, 20, 20, sp.PAUSE_SEC] and len({b["nonce"] for b in sent}) == 1
+    assert "chờ 20s (faucet hẹn 31s)" in logs[0] and "không hẹn" in logs[3]
 
 
 def test_home_burst_fits_the_window_and_a_long_wait_is_not_cut_short():
@@ -604,7 +607,7 @@ def test_home_burst_fits_the_window_and_a_long_wait_is_not_cut_short():
     now, sent, st = DAY0 + 20 * 3600 + 4 * 60 + 44, [], {}
     sp.run(_doc(), st, now, get=_get, post=_post([ans] * sp.TRIES, sent), txs_fn=lambda a: [], sleep=lambda s: None,
            log=lambda m: None, window=HOME_W)
-    assert len(sent) == 9 and st["next_ts"] == DAY0 + 20 * 3600 + 24 * 60
+    assert len(sent) == sp.TRIES and st["next_ts"] == DAY0 + 20 * 3600 + 24 * 60
     for w in (HOME_W, None):
         sent, naps, st = [], [], {}
         out = sp.run(_doc(), st, now, get=_get, txs_fn=lambda a: [], sleep=naps.append, log=lambda m: None, window=w,
@@ -632,8 +635,8 @@ def test_home_waits_for_the_queue_to_open_and_does_not_count_the_checks():
     out = sp.run(_doc(), st, now, get=_get_queue([True, False, False, True, False, True]), txs_fn=lambda a: [],
                  sleep=naps.append, log=logs.append, window=HOME_W,
                  post=_post([(503, {"reason": "faucet_busy", "queue": "busy"}), (200, {"success": True, "txHash": "0x1"})], sent))
-    assert out.startswith("claimed") and len(sent) == 2 and naps == [10, 10, sp.PAUSE_SEC, 10]
-    assert any("[1/20]" in m for m in logs) and sum("mở lại" in m for m in logs) == 2
+    assert out.startswith("claimed") and len(sent) == 2 and naps == [sp.WATCH_POLL_SEC] * 2 + [sp.PAUSE_SEC, sp.WATCH_POLL_SEC]
+    assert any("[1/15]" in m for m in logs) and sum("mở lại" in m for m in logs) == 2
 
 
 def test_home_closed_all_window_sends_nothing_and_frees_the_signature():
@@ -652,7 +655,7 @@ def test_home_burst_uses_the_real_clock_for_the_window():
     t[0] = now
 
     def slow(sec):
-        t[0] += sec + 15                                           # mạng chậm: mỗi vòng tốn thêm 15 giây
+        t[0] += sec + 20                                           # mạng chậm: mỗi vòng tốn thêm 20 giây
     out = sp.run(_doc(), {}, now, get=_get, post=_post([(503, {"reason": "faucet_busy"})] * sp.TRIES, sent),
                  txs_fn=lambda a: [], sleep=slow, log=lambda m: None, window=HOME_W, clock=lambda: t[0])
     assert out == "busy-retry-later" and len(sent) < sp.TRIES and fac.in_window(t[0], HOME_W)
@@ -751,8 +754,8 @@ def test_home_watch_sends_only_while_the_faucet_is_open():
 
 def test_home_watch_waits_exactly_what_each_busy_answer_asks():
     busy = {"reason": "faucet_busy", "queue": "busy"}
-    for ans, hint, gap in [((503, busy), "22", 22), ((503, busy), "36", 36), ((503, busy), "90", 90), ((503, busy), "1", 10), ((503, busy), None, 60),
-                           ((503, {"reason": "indexer_unavailable"}), "27", 27), ((502, None), None, 60)]:
+    for ans, hint, gap in [((503, busy), "22", 22), ((503, busy), "36", 36), ((503, busy), "90", 90), ((503, busy), "1", 10), ((503, busy), None, 20),
+                           ((503, {"reason": "indexer_unavailable"}), "27", 27), ((502, None), None, 20)]:
         w = _World([(0, 10 ** 9)], answer=ans, headers={"Retry-After": hint} if hint else {})
         w.run()
         ts = [a for a, _, _ in w.sent]
@@ -789,12 +792,12 @@ def test_home_watch_ignores_a_broken_clock_in_the_saved_state():
     assert w.run().startswith("claimed") and w.sent[0][0] < 5
 
 
-def test_home_main_watches_by_default_and_the_env_restores_the_window(monkeypatch, tmp_path):
+def test_home_main_uses_its_window_by_default_and_the_env_can_watch_all_the_time(monkeypatch, tmp_path):
     f, seen = tmp_path / "p.json", []
     f.write_text(json.dumps(_doc()), encoding="utf-8")
     monkeypatch.setattr(sp, "run", lambda doc, st, now, **kw: seen.append((kw["watch"], kw["window"])) or "x")
     monkeypatch.delenv("FLOP_FAUCET_CLAIM_WINDOW", raising=False)
     sp.main(["--file", str(f)])
-    monkeypatch.setenv("FLOP_FAUCET_CLAIM_WINDOW", "1-11")
+    monkeypatch.setenv("FLOP_FAUCET_CLAIM_WINDOW", "all")
     sp.main(["--file", str(f)])
-    assert seen == [(True, None), (False, (60, 660))]
+    assert seen == [(False, (60, 660)), (True, None)]
