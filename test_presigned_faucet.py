@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import flop_agent_claim as fac
@@ -75,6 +76,17 @@ def test_presign_refuses_wrong_seed_or_wrong_chain(tmp_path):
     bad = lambda url: (200, {"network": "devnet", "genesisHash": GEN})   # noqa: E731
     assert ps.main(["--expect", ADDR, "--out", str(out)], prompt=lambda p: SEED, get=bad, now=DAY0) == 1
     assert not out.exists()
+
+
+@pytest.mark.parametrize("watch", [False, True])
+def test_a_faucet_error_is_retried_at_the_next_burst(watch):
+    # 25/12 18:01Z: /chain lỗi tạm -> "chain-mismatch", máy nhà nghỉ 1 giờ.
+    for bad, reply in (("/chain", (502, None)), ("/chain", (200, None)), ("/limits", (503, None))):
+        sent, st, now = [], {}, DAY0 + 20 * 3600
+        out = sp.run(_doc(), st, now, get=lambda u: reply if u.endswith(bad) else _get(u), post=_post([], sent),
+                     txs_fn=lambda a: [], watch=watch)
+        assert out.startswith("error-read:http") and sent == []
+        assert st["next_ts"] == now + (sp.WATCH_RETRY if watch else sp.TRANSIENT_WAIT)
 
 
 # --- gửi theo lịch -----------------------------------------------------------------------------------------------

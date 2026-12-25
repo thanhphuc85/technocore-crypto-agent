@@ -316,7 +316,10 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         state["next_ts"] = now + (WATCH_RETRY if watch else TRANSIENT_WAIT)
         return f"error-read:{type(e).__name__}"
     chain = chain if isinstance(chain, dict) else {}
-    if cs != 200 or chain.get("network") != "testnet" or str(chain.get("genesisHash") or "").lower() != gen \
+    if cs != 200 or ls != 200 or not chain.get("network") or not chain.get("genesisHash") or not isinstance(lim, dict):
+        state["next_ts"] = now + (WATCH_RETRY if watch else TRANSIENT_WAIT)
+        return f"error-read:http {cs}/{ls}"               # faucet lỗi tạm (25/12: từng nghỉ 1 giờ vì tưởng sai mạng)
+    if str(chain.get("network")) != "testnet" or str(chain.get("genesisHash") or "").lower() != gen \
             or gen != fac.expected_genesis():
         state["next_ts"] = now + 3600
         return "chain-mismatch"                       # chữ ký chỉ hợp lệ cho đúng genesis đã ký
