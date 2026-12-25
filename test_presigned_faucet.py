@@ -798,3 +798,51 @@ def test_home_main_watches_by_default_and_the_env_restores_the_window(monkeypatc
     monkeypatch.setenv("FLOP_FAUCET_CLAIM_WINDOW", "1-11")
     sp.main(["--file", str(f)])
     assert seen == [(True, None), (False, (60, 660))]
+
+
+# --- Chỉ gửi khi hàng chờ thấp (25/12) ---
+
+def _lim_q(waiting, accepting=True):
+    agent = dict(LIMITS["faucet"]["agent"], queue={"waiting": waiting, "capacity": 2800, "accepting": accepting})
+    return {"faucet": {"status": "open", "agent": agent}, "claimService": {"indexerReady": True}, "signingHeld": False}
+
+
+def _run_q(lims, max_waiting, answers=((200, {"success": True, "txHash": "0xabc"}),)):
+    now, seq, sent, logs, st = DAY0 + 20 * 3600 + 4 * 60 + 30, list(lims), [], [], {}
+    t = [float(now)]
+
+    def g(url):
+        return _get(url) if url.endswith("/chain") else (200, seq.pop(0) if len(seq) > 1 else seq[0])
+
+    def slp(s):
+        t[0] += s
+    out = sp.run(_doc(), st, now, get=g, post=_post(list(answers), sent), txs_fn=lambda a: [], sleep=slp, log=logs.append,
+                 clock=lambda: t[0], watch=True, max_waiting=max_waiting)
+    return out, sent, logs, st, t[0] - now
+
+
+def test_home_sends_only_when_accepting_and_the_queue_is_short():
+    out, sent, logs, _, took = _run_q([_lim_q(900)] * 3 + [_lim_q(100, accepting=False)] * 2 + [_lim_q(301), _lim_q(300)], 300)
+    assert out.startswith("claimed") and len(sent) == 1 and took >= 4 * sp.WATCH_POLL_SEC
+    assert sum("hàng chờ trên 300" in m for m in logs) == 2                 # chỉ in khi lý do đổi, không in mỗi 5 giây
+
+
+def test_home_never_sends_while_the_queue_stays_long_and_keeps_the_signature():
+    out, sent, _, st, took = _run_q([_lim_q(301)], 300)
+    assert out == "queue-closed" and sent == [] and "pending" not in st and took < 1200
+
+
+def test_home_still_sends_without_a_queue_number_or_without_a_threshold():
+    for lim, cap in ((_lim_q(None), 300), (_lim_q("9"), 300), (LIMITS, 300), (_lim_q(2000), None)):
+        assert _run_q([lim], cap)[0].startswith("claimed")
+
+
+def test_home_log_records_the_queue_length_of_each_send():
+    busy = (503, {"reason": "faucet_busy", "queue": "busy"})
+    _, sent, logs, _, _ = _run_q([_lim_q(120)], 300, (busy, (200, {"success": True, "txHash": "0xabc"})))
+    assert len(sent) == 2 and any("faucet bận" in m and "hàng chờ 120" in m for m in logs)
+
+
+def test_max_waiting_setting():
+    assert sp.max_waiting_setting(None) == sp.max_waiting_setting("abc") == sp.max_waiting_setting("-5") == sp.MAX_WAITING == 300
+    assert sp.max_waiting_setting("450") == 450 and sp.max_waiting_setting("0") is None

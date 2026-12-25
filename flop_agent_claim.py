@@ -155,8 +155,18 @@ def busy_pause(wait) -> tuple:
 OPEN_POLL_SEC = 10
 
 
-def closed_reason(lim) -> str:
-    """Vì sao faucet đang KHÔNG nhận yêu cầu theo /limits; '' = đang mở, hoặc không đủ dữ liệu để biết (cứ gửi như cũ)."""
+def queue_waiting(lim):
+    """Số yêu cầu đang xếp hàng theo /limits (faucet.agent.queue.waiting); None = không có / không đọc được."""
+    for k in ("faucet", "agent", "queue"):
+        lim = lim.get(k) if isinstance(lim, dict) else None
+    n = lim.get("waiting") if isinstance(lim, dict) else None
+    return n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else None
+
+
+def closed_reason(lim, max_waiting=None) -> str:
+    """Vì sao faucet đang KHÔNG nhận yêu cầu theo /limits; '' = đang mở, hoặc không đủ dữ liệu để biết (cứ gửi như cũ).
+    `max_waiting`: hàng chờ dài hơn chừng này cũng coi là chưa gửi được (None = không xét)."""
+    n = queue_waiting(lim)
     lim = lim if isinstance(lim, dict) else {}
     fau = lim.get("faucet") if isinstance(lim.get("faucet"), dict) else {}
     agent = fau.get("agent") if isinstance(fau.get("agent"), dict) else {}
@@ -171,10 +181,12 @@ def closed_reason(lim) -> str:
         why.append("chưa đọc được khối mới")
     if lim.get("signingHeld") is True:
         why.append("khâu ký bị giữ")
+    if not why and max_waiting is not None and n is not None and n > max_waiting:
+        why.append(f"hàng chờ trên {max_waiting}")          # không ghi số hiện tại: wait_open chỉ in khi lý do đổi
     return ", ".join(why)
 
 
-def wait_open(fetch, nap, can_wait, log, poll: int = OPEN_POLL_SEC) -> str:
+def wait_open(fetch, nap, can_wait, log, poll: int = OPEN_POLL_SEC, max_waiting=None) -> str:
     """Chờ tới khi faucet nhận yêu cầu. `fetch() -> (status, /limits)`, `nap(giây)`, `can_wait(giây)` = còn giờ để chờ thêm.
     -> '' = gửi được (đang mở / không đọc được /limits); lý do đóng = hết giờ mà vẫn đóng."""
     said = None
@@ -183,7 +195,7 @@ def wait_open(fetch, nap, can_wait, log, poll: int = OPEN_POLL_SEC) -> str:
             st, lim = fetch()
         except Exception:
             st, lim = 0, None
-        why = closed_reason(lim) if st == 200 else ""
+        why = closed_reason(lim, max_waiting) if st == 200 else ""
         if not why:
             if said:
                 log("[claim] faucet mở lại — gửi")

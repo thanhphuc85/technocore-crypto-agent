@@ -69,6 +69,10 @@ WATCH_POLL_SEC = 5                  # chủ ví 25/12 (trước 15): faucet đó
 WATCH_MIN = 10
 WATCH_TRIES = 200                  # chỉ để vòng lặp có điểm dừng; WATCH_SEC / WATCH_MIN = 115 lần là hết giờ trước
 SENT_KEEP = 3600                   # nhớ giờ các lần gửi trong 1 giờ gần nhất
+# 25/12 (chủ ví): chỉ gửi khi faucet báo accepting = true VÀ hàng chờ (queue.waiting) không quá chừng này. Faucet trả mỗi lô 200 ví, cách ~90 giây,
+# còn yêu cầu được nhận thì hỏng (502) sau ~2 phút: 300 = khoảng 1,5 lô. 23/12 hàng chờ trung vị 187 (69% thời gian mở <= 300), 25/12 chiều 620-950.
+# Biến môi trường FLOP_FAUCET_MAX_WAITING trên máy đổi được; 0 = không xét hàng chờ.
+MAX_WAITING = 300
 WATCH_RETRY = 240                  # đọc lỗi / chưa chi đủ: lượt lịch kế (5 phút) xem lại
 STALE_SLOT_SEC = 6 * 3600          # khung đã quá giờ lâu hơn chừng này thì bỏ qua (dùng khung mới hơn)
 # Cloudflare trước faucet chặn theo IP (429 trang HTML, "error code: 1015") khi gửi dày: KHÔNG phải faucet từ chối
@@ -245,6 +249,15 @@ def _save(path: Path, data) -> None:
     os.replace(tmp, path)
 
 
+def max_waiting_setting(raw):
+    """FLOP_FAUCET_MAX_WAITING -> ngưỡng hàng chờ; trống / sai -> MAX_WAITING; 0 -> None (không xét)."""
+    try:
+        n = int(str(raw).strip())
+    except (TypeError, ValueError):
+        n = MAX_WAITING
+    return (n if n >= 0 else MAX_WAITING) or None
+
+
 def _nonce_int(n) -> int:
     try:
         return int(str(n))
@@ -281,10 +294,11 @@ def _next_slot(doc: dict, state: dict, now: float):
 
 
 def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs_fn=wallet_txs, sleep=time.sleep,
-        log=print, get_receipt=http_get_receipt, spend_fn=paid_since, window=None, clock=None, watch=False, save=None) -> str:
+        log=print, get_receipt=http_get_receipt, spend_fn=paid_since, window=None, clock=None, watch=False, save=None, max_waiting=None) -> str:
     """Một lượt; sửa `state` tại chỗ; trả kết quả ngắn. `window` (fac.claim_window) = chỉ GỬI yêu cầu xin trong khung;
     `clock()` = giờ thật trong đợt (mặc định now + giây đã ngủ). `watch` = canh gần trọn 20 phút (WATCH_SEC), bỏ qua `window`;
-    `save()` = ghi trạng thái ngay (trước khi gửi, sau khi có biên nhận) để lượt bị ngắt không gửi dồn hay mất biên nhận."""
+    `save()` = ghi trạng thái ngay (trước khi gửi, sau khi có biên nhận) để lượt bị ngắt không gửi dồn hay mất biên nhận.
+    `max_waiting` = chỉ gửi khi hàng chờ của faucet không quá chừng này (None = không xét)."""
     if watch:
         window = None
     save = save or (lambda: None)
@@ -384,6 +398,13 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             return t_now() + sec - now < WATCH_SEC
         return fac.in_window(t_now() + sec, window) if window is not None else slept + sec < BUSY_WAIT
 
+    line = [None]                                       # hàng chờ của faucet ở lần đọc /limits cuối (ghi nhật ký)
+
+    def limits():
+        st, lim = get(f"{base}/limits")
+        line[0] = fac.queue_waiting(lim) if st == 200 else None
+        return st, lim
+
     shut = ""
     tries = WATCH_TRIES if watch else TRIES
     for i in range(tries):
@@ -394,7 +415,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
                     state.pop("pending", None)            # chữ ký này chưa gửi lần nào
                 break
             nap(h)
-        shut = fac.wait_open(lambda: get(f"{base}/limits"), nap, can_wait, log, WATCH_POLL_SEC if watch else fac.OPEN_POLL_SEC)
+        shut = fac.wait_open(limits, nap, can_wait, log, WATCH_POLL_SEC if watch else fac.OPEN_POLL_SEC, max_waiting)
         if shut:                                          # đóng tới hết khung: không gửi, đợt kế canh tiếp
             log(f"faucet vẫn đóng ({shut}) — hết đợt, đã gửi {i} lần")
             if i == 0 and not resumed:
@@ -411,6 +432,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             st, body, hdr = post(f"{base}{path}", req)
         except Exception as e:
             st, body, hdr = 0, {"reason": type(e).__name__}, {}
+        seen = "" if line[0] is None else f" (hàng chờ {line[0]})"
         edge = not isinstance(body, dict)               # không phải JSON của faucet (trang lỗi của Cloudflare)
         body = body if isinstance(body, dict) else {}
         reason = str(body.get("reason") or "")[:60]
@@ -424,7 +446,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             state["receipt"] = body["receipt"]
             state.pop("unclear_ts", None)
             save()
-            log(f"faucet nhận yêu cầu async (202 {str(body.get('status') or '')[:20]}) — chờ kết quả")
+            log(f"faucet nhận yêu cầu async (202 {str(body.get('status') or '')[:20]}) — chờ kết quả{seen}")
             out = follow_receipt(state, now, status_url, get_receipt=get_receipt, sleep=sleep, log=log,
                                  first_wait=wait or POLL_MIN_SEC, slept=slept,
                                  newer=(lambda: has_newer(t_now())) if watch else None)
@@ -469,7 +491,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             pause, why = fac.busy_pause(wait)             # 60 giây, hoặc lâu hơn nếu faucet hẹn lâu hơn
             if watch and wait is not None:
                 pause = max(wait, WATCH_MIN)                # đúng số giây faucet hẹn
-            log(f"[{i + 1}{'' if watch else f'/{tries}'}] faucet bận ({st} {detail}) — chờ {pause}s ({why}), {swap or 'giữ nguyên nonce'}")
+            log(f"[{i + 1}{'' if watch else f'/{tries}'}] faucet bận ({st} {detail}) — chờ {pause}s ({why}), {swap or 'giữ nguyên nonce'}{seen}")
             last_wait = wait or 0
             if watch:
                 state["hold_until"] = t_now() + pause       # vòng sau chờ đủ rồi mới xem faucet còn mở không
@@ -535,7 +557,8 @@ def main(argv=None):
     state = state if isinstance(state, dict) else {}
     raw = (os.environ.get("FLOP_FAUCET_CLAIM_WINDOW") or HOME_WINDOW).strip().lower()
     out = run(doc, state, time.time(), window=fac.claim_window(raw), clock=time.time, watch=raw == "all",
-              save=lambda: _save(sf, state))
+              save=lambda: _save(sf, state),
+              max_waiting=max_waiting_setting(os.environ.get("FLOP_FAUCET_MAX_WAITING")))
     state["used"] = list(state.get("used") or [])[-400:]
     state["last_outcome"], state["at"] = out, int(time.time())
     _save(sf, state)
