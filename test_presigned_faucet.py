@@ -489,9 +489,9 @@ def _resume(st, now, answer, sent=None, post=(), logs=None):
                   post=_post(list(post), [] if sent is None else sent))
 
 
-def test_home_502_without_a_reason_keeps_the_receipt_then_resends_the_same_nonce():
+def test_home_502_without_a_reason_keeps_the_receipt_then_resends_the_same_nonce_when_none_is_newer():
     now, sent, logs = DAY0 + 20 * 3600, [], []
-    nonce = _doc()["claims"][0]["nonce"]
+    nonce = sp.pick(_doc(), {}, now + fac.UNCLEAR_MAX)["nonce"]  # chữ ký mới nhất đã tới giờ: không có cái nào mới hơn
     for data in (None, {}, {"error": "Bad gateway"}):
         st = {"pending": nonce, "receipt": "rcpt-SECRET"}
         assert _resume(st, now, (502, data), logs=logs) == "async-poll-retry:502"
@@ -501,6 +501,31 @@ def test_home_502_without_a_reason_keeps_the_receipt_then_resends_the_same_nonce
     later = now + fac.UNCLEAR_MAX
     out = _resume(st, later, (502, None), sent=sent, post=[(200, {"success": True, "txHash": "0x5"})])
     assert out.startswith("claimed") and sent[0]["nonce"] == nonce and "unclear_ts" not in st
+
+
+def test_home_502_that_stays_switches_to_the_newer_signature():
+    cs = sorted(_doc()["claims"], key=lambda c: c["not_before"])
+    old, new = cs[0]["nonce"], cs[1]["nonce"]
+    now, sent, logs = cs[1]["not_before"] + 30, [], []
+    st = {"pending": old, "receipt": "rcpt-SECRET", "busy_nonce": old}
+    assert _resume(st, now, (502, None), sent=sent) == "async-poll-retry:502"      # lần đầu: chưa kết luận
+    assert st["pending"] == old and not sent
+    ok = [(200, {"success": True, "txHash": "0x5"})]
+    out = _resume(st, now + sp.POLL_ERROR_WAIT, (502, None), sent=sent, post=ok, logs=logs)
+    assert out.startswith("claimed") and [x["nonce"] for x in sent] == [new]       # gửi ngay trong lượt đó, chữ ký mới
+    assert old in st["used"] and not {"receipt", "unclear_ts", "busy_nonce"} & set(st)
+    assert any("chữ ký mới hơn" in m for m in logs) and not any("SECRET" in m for m in logs)
+
+
+def test_home_only_a_lasting_502_drops_the_signature():
+    cs = sorted(_doc()["claims"], key=lambda c: c["not_before"])
+    old, now = cs[0]["nonce"], cs[1]["not_before"] + 30
+    for code, age in [(503, 600), (504, 600), (520, 600), (429, 600), (502, 200)]:
+        st = {"pending": old, "receipt": "r", "unclear_ts": now - age}
+        assert _resume(st, now, (code, None)) == f"async-poll-retry:{code}"
+        assert st["pending"] == old and st["receipt"] == "r" and old not in st.get("used", [])
+    st = {"pending": old, "receipt": "r", "unclear_ts": now - 600}
+    assert _resume(st, now, (200, {"status": "finalized", "txHash": "0x7"})).startswith("claimed-async")
 
 
 def test_home_transfer_failed_in_reason_is_final_and_logged():
