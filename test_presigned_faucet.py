@@ -660,7 +660,7 @@ def test_home_watch_never_exceeds_the_send_limit_across_runs():
     w = _World([(0, 10 ** 9)])
     w.day(6 * 3600)
     ts = [a for a, _, _ in w.sent]
-    assert min(b - a for a, b in zip(ts, ts[1:])) >= sp.WATCH_PAUSE == 20
+    assert min(b - a for a, b in zip(ts, ts[1:])) >= sp.WATCH_PAUSE == 10
     assert max(sum(a <= x < a + sp.WATCH_SPAN for x in ts) for a in ts) == sp.WATCH_SENDS
     assert len(ts) >= 6 * 3 * sp.WATCH_SENDS * 0.9                           # vẫn dùng gần hết số lần cho phép
 
@@ -672,12 +672,12 @@ def test_home_watch_waits_as_long_as_the_faucet_asks_even_across_runs():
     assert len(ts) >= 8 and min(b - a for a, b in zip(ts, ts[1:])) >= 900
 
 
-def test_home_watch_sends_every_20s_only_while_the_faucet_is_open():
-    w = _World([(100, 220), (700, 790)], headers={"Retry-After": "27"})        # faucet hẹn 27 giây ở cổng: vẫn 20 giây một lần
+def test_home_watch_sends_every_10s_only_while_the_faucet_is_open():
+    w = _World([(100, 160), (700, 745)], headers={"Retry-After": "27"})        # faucet hẹn 27 giây ở cổng: vẫn 10 giây một lần
     w.run()
     first, second = [a for a, _, _ in w.sent if a < 400], [a for a, _, _ in w.sent if a > 400]
     assert all(o for _, _, o in w.sent) and len(first) >= 5 and len(second) >= 3
-    assert {b - a for x in (first, second) for a, b in zip(x, x[1:])} == {20.0}
+    assert {b - a for x in (first, second) for a, b in zip(x, x[1:])} == {10.0}
     assert len({n for _, n, _ in w.sent}) == 1                                # cùng một chữ ký
 
 
