@@ -424,9 +424,9 @@ def test_long_retry_after_defers_to_the_next_scheduled_run():
     assert out == "async-pending" and st["next_ts"] == now + 600 and st["receipt"] == "r"
 
 
-def test_busy_cadence_15_sends_20_seconds_apart():
-    # chủ ví 25/12 tối: 15 lần cách nhau 20 giây, mỗi 20 phút một đợt; đợt phải xong trước giờ đợt kế
-    assert (sp.TRIES, sp.PAUSE_SEC, sp.BUSY_WAIT) == (15, 20, 1200)
+def test_busy_cadence_30_sends_20_seconds_apart():
+    # chủ ví 25/12 22h25: máy nhà 30 lần (làn Actions 15) cách nhau 20 giây, mỗi 20 phút một đợt; đợt phải xong trước giờ đợt kế
+    assert (sp.TRIES, fac.BUSY_TRIES_MAX, sp.PAUSE_SEC, sp.BUSY_WAIT) == (30, 15, 20, 1200)
     assert (sp.TRIES - 1) * sp.PAUSE_SEC < sp.BUSY_WAIT
 
 
@@ -443,8 +443,8 @@ def test_home_window_matches_task_schedule_and_presigned_slots():
     for h in range(24):                                        # chữ ký HH:05Z và lượt :01:29 / :21:29 / :41:29
         assert fac.in_window(DAY0 + h * 3600 + 5 * 60, w)
         assert fac.in_window(DAY0 + h * 3600 + 60 + 29, w)
-    # bắt đầu :01:29, 20 giây một lần: cả 15 lần nằm trong khung; :06:29 (lượt đầu bị lỡ) còn 12 lần
-    assert all(fac.in_window(DAY0 + 60 + 29 + k * sp.PAUSE_SEC, w) for k in range(sp.TRIES))
+    # bắt đầu :01:29, 20 giây một lần: 27 lần nằm trong khung; :06:29 (lượt đầu bị lỡ) còn 12 lần
+    assert [fac.in_window(DAY0 + 60 + 29 + k * sp.PAUSE_SEC, w) for k in range(sp.TRIES)] == [True] * 27 + [False] * 3   # khung dừng đợt
     assert sum(fac.in_window(DAY0 + 6 * 60 + 29 + k * sp.PAUSE_SEC, w) for k in range(sp.TRIES)) == 12
 
 
@@ -607,7 +607,7 @@ def test_home_burst_fits_the_window_and_a_long_wait_is_not_cut_short():
     now, sent, st = DAY0 + 20 * 3600 + 4 * 60 + 44, [], {}
     sp.run(_doc(), st, now, get=_get, post=_post([ans] * sp.TRIES, sent), txs_fn=lambda a: [], sleep=lambda s: None,
            log=lambda m: None, window=HOME_W)
-    assert len(sent) == sp.TRIES and st["next_ts"] == DAY0 + 20 * 3600 + 24 * 60
+    assert len(sent) == 27 < sp.TRIES and st["next_ts"] == DAY0 + 20 * 3600 + 24 * 60          # khung hết trước 30 lần
     for w in (HOME_W, None):
         sent, naps, st = [], [], {}
         out = sp.run(_doc(), st, now, get=_get, txs_fn=lambda a: [], sleep=naps.append, log=lambda m: None, window=w,
@@ -636,7 +636,7 @@ def test_home_waits_for_the_queue_to_open_and_does_not_count_the_checks():
                  sleep=naps.append, log=logs.append, window=HOME_W,
                  post=_post([(503, {"reason": "faucet_busy", "queue": "busy"}), (200, {"success": True, "txHash": "0x1"})], sent))
     assert out.startswith("claimed") and len(sent) == 2 and naps == [sp.WATCH_POLL_SEC] * 2 + [sp.PAUSE_SEC, sp.WATCH_POLL_SEC]
-    assert any("[1/15]" in m for m in logs) and sum("mở lại" in m for m in logs) == 2
+    assert any("[1/30]" in m for m in logs) and sum("mở lại" in m for m in logs) == 2
 
 
 def test_home_closed_all_window_sends_nothing_and_frees_the_signature():
