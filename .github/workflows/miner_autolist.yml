@@ -1,6 +1,6 @@
 name: miner-autolist
 
-# 6 giờ một lần: quét danh bạ miner qwen3-14b (FLOPMesh), kiểm offer ký sẵn (mailbox) + lịch sử kênh (FLOPScan, có
+# Khoảng 2 giờ một lần (agent_cron.yml gọi, job refresh-autolist; lịch dưới đây là dự phòng): quét danh bạ miner qwen3-14b (FLOPMesh), kiểm offer ký sẵn (mailbox) + lịch sử kênh (FLOPScan, có
 # thì dùng) bằng đúng cổng chất lượng của lõi private, rồi lưu DANH SÁCH TỰ ĐỘNG vào cache `miner-autolist-`.
 # Agent nạp danh sách này kèm FLOP_DIRECT_MINERS khi FLOP_DIRECT_AUTO_MINERS=on. Chỉ đọc: KHÔNG seed, KHÔNG mở
 # kênh, KHÔNG sửa Variable (không cần token ghi). Lõi private thiếu (fork) hoặc Variable chưa bật -> không chạy.
@@ -8,6 +8,12 @@ on:
   schedule:
     - cron: '41 2,8,14,20 * * *'   # 6 giờ một lần: 02:41, 08:41, 14:41, 20:41 UTC (lệch giờ chẵn)
   workflow_dispatch:
+    inputs:
+      quiet:
+        description: 'Không gửi tin Telegram (lần quét do agent tự gọi)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -81,7 +87,7 @@ jobs:
           FLOP_DIRECT_GATE: ${{ vars.FLOP_DIRECT_GATE }}
           FLOP_DIRECT_AUTO_TOTAL: ${{ vars.FLOP_DIRECT_AUTO_TOTAL }}
           FLOP_DIRECT_AUTO_DENY: ${{ vars.FLOP_DIRECT_AUTO_DENY }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ !inputs.quiet && secrets.TELEGRAM_BOT_TOKEN || '' }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python miner_autolist.py
 
