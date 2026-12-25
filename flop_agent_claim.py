@@ -88,6 +88,10 @@ ASYNC_DONE = ("included", "finalized")
 # rồi bỏ biên nhận và gửi lại CÙNG nonce (faucet hứa cùng nonce không trả hai lần).
 FINAL_FAILURES = ("transfer_failed", "transfer_preparation_failed")
 UNCLEAR_MAX = 900
+# RIÊNG 502 KHÔNG KÈM LÝ DO (25/12, như máy nhà từ #443/#444): Cloudflare thay nội dung 502 của faucet nên mất chữ `transfer_failed`; llms.txt:
+# ở đường này 502 = hỏng, "sign a higher nonce". Chữ ký cũ gửi lại được nhận 5 lần (24-25/12), hỏng cả 5. Nên: hỏi lại ở lượt sau, cách
+# ít nhất RENEW_AFTER giây; vẫn 502 thì bỏ nonce cũ, đợt kế ký nonce mới. Ví phải đọc được và chưa có tiền về; không đọc được thì đợi tới UNCLEAR_MAX.
+RENEW_AFTER = 60
 ASYNC_POLL_MIN = 60                # hẹn lượt hỏi kế tiếp tối thiểu (agent chạy ~5 phút một lượt)
 _TRANSFERS = {"transfer", "transferkeepalive", "transferallowdeath"}
 _BATCHES = {"batch", "batchall", "forcebatch"}
@@ -416,6 +420,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
     # Yêu cầu trước CHƯA có kết quả cuối (5xx/mạng, nonce còn giữ): faucet có thể đã chuyển tiền dù trả lỗi.
     # Kiểm on-chain: có khoản người khác chuyển vào ví từ lúc tạo nonce (nonce = mili giây lúc tạo) -> coi là đã nhận.
     pend = str(rec.get("nonce") or "")
+    wallet_read = False                                # đã đọc được giao dịch của ví trong lượt này (chưa thấy tiền về)
     if pend:
         try:
             born = int(pend) // 1000
@@ -424,7 +429,9 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         if grants_fn is not None and born is not None:
             known = {c.get("tx") for c in rec.get("claims") or [] if isinstance(c, dict)}
             try:
-                gs = incoming_grants(grants_fn(address), address)
+                txs = grants_fn(address)
+                gs = incoming_grants(txs, address)
+                wallet_read = isinstance(txs, list)
             except Exception:
                 gs = []
             hit = sorted((g for g in gs if g["ts"] >= born - 120 and g["tx"] and g["tx"] not in known
@@ -505,6 +512,20 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         if st in (401, 403, 404, 410):
             rec.pop("receipt", None)               # biên nhận hết hiệu lực -> gửi lại CÙNG nonce bên dưới
             rec.pop("unclear_ts", None)
+        elif st == 502 and not status:
+            first = _num(rec.get("unclear_ts"))
+            waited = now - first if first is not None and first <= now else 0
+            if waited < RENEW_AFTER or not (wallet_read or waited >= UNCLEAR_MAX):
+                receipt_unclear(rec, now)          # nhớ lần 502 đầu
+                log(f"[claim] hỏi biên nhận gặp 502 ({note}) — giữ biên nhận, lượt sau hỏi lại")
+                return done("async-poll-retry:502", retry=ASYNC_POLL_MIN)
+            rec["nonce"] = None                    # coi là chuyển tiền hỏng -> ký nonce MỚI (cao hơn) bên dưới
+            rec.pop("receipt", None)
+            rec.pop("unclear_ts", None)
+            log(f"[claim] biên nhận vẫn 502 sau {int(waited)}s ({note}) — coi là chuyển tiền hỏng, ký nonce mới")
+            short = spend_short(rec, address, now, grants_fn, spend_fn) if spend_fn is not None else None
+            if short is not None:                  # làn kia vừa nhận và chưa chi đủ: chưa xin
+                return done(f"wait-spend:{short:.3f}", retry=SPEND_RETRY)
         elif receipt_unclear(rec, now):
             rec.pop("receipt", None)               # hỏi mãi không rõ -> gửi lại CÙNG nonce bên dưới
             rec.pop("unclear_ts", None)

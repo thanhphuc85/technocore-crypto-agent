@@ -585,9 +585,9 @@ def test_main_waits_for_the_claim_before_saving_to_kv():
 
 # --- 502 khi hỏi biên nhận: hỏng thật (faucet nói transfer_failed) hay chưa rõ (SDK chính thức phân biệt, 23/12) ---
 
-def _poll_once(rec, answer, now=NOW, sent=None, post=(), logs=None):
+def _poll_once(rec, answer, now=NOW, sent=None, post=(), logs=None, **kw):
     return fac.run_step(rec, KEY, ADDR, now, _get(ACHAIN), _post(list(post), [] if sent is None else sent),
-                        http_get_receipt=_rcpt([answer], []), log=(logs if logs is not None else []).append)
+                        http_get_receipt=_rcpt([answer], []), log=(logs if logs is not None else []).append, **kw)
 
 
 def test_502_without_a_reason_keeps_the_receipt_and_the_nonce():
@@ -595,8 +595,9 @@ def test_502_without_a_reason_keeps_the_receipt_and_the_nonce():
         logs, nonce = [], str(int(NOW * 1000) - 60000)
         rec, out, alert = _poll_once({"nonce": nonce, "receipt": "rcpt-SECRET"}, (502, data, None), logs=logs)
         assert out == "async-poll-retry:502" and alert is None
-        assert rec["receipt"] == "rcpt-SECRET" and rec["nonce"] == nonce and rec["next_ts"] == int(NOW) + 300
-        assert any("chưa rõ (502" in m for m in logs)
+        assert rec["receipt"] == "rcpt-SECRET" and rec["nonce"] == nonce
+        named = bool((data or {}).get("reason"))                              # faucet nói lý do khác: đường cũ, hẹn 300 giây
+        assert rec["next_ts"] == int(NOW) + (300 if named else fac.ASYNC_POLL_MIN) and any("502" in m for m in logs)
 
 
 def test_transfer_failed_is_final_wherever_the_faucet_puts_it():
@@ -611,12 +612,54 @@ def test_transfer_failed_is_final_wherever_the_faucet_puts_it():
 
 def test_unclear_receipt_is_dropped_after_a_limit_and_the_same_nonce_is_resent():
     nonce, sent = str(int(NOW * 1000) - 60000), []
-    rec, _, _ = _poll_once({"nonce": nonce, "receipt": "r"}, (502, None, None))
-    rec, out, _ = _poll_once(rec, (502, None, None), now=NOW + fac.UNCLEAR_MAX - 1, sent=sent)
-    assert out == "async-poll-retry:502" and sent == []
+    rec, _, _ = _poll_once({"nonce": nonce, "receipt": "r"}, (503, None, None))
+    rec, out, _ = _poll_once(rec, (503, None, None), now=NOW + fac.UNCLEAR_MAX - 1, sent=sent)
+    assert out == "async-poll-retry:503" and sent == []
     ok = (200, {"success": True, "amount": 10, "txHash": "0x1"}, None)
-    rec, out, _ = _poll_once(rec, (502, None, None), now=NOW + fac.UNCLEAR_MAX + 299, sent=sent, post=[ok])
+    rec, out, _ = _poll_once(rec, (503, None, None), now=NOW + fac.UNCLEAR_MAX + 299, sent=sent, post=[ok])
     assert out == "claimed" and sent[0][1]["nonce"] == nonce and "receipt" not in rec and "unclear_ts" not in rec
+
+
+def test_a_repeated_502_signs_a_new_nonce_once_the_wallet_shows_no_grant():
+    nonce, sent, logs = str(int(NOW * 1000) - 60000), [], []
+    acc = (202, {"status": "pending", "receipt": "new"}, None)
+    rec, out, _ = _poll_once({"nonce": nonce, "receipt": "r"}, (502, None, None), sent=sent, grants_fn=lambda a: [])
+    assert out == "async-poll-retry:502" and sent == [] and rec["nonce"] == nonce
+    rec, out, _ = _poll_once(rec, (502, None, None), now=NOW + 300, sent=sent, post=[acc], logs=logs, grants_fn=lambda a: [])
+    assert out == "async-accepted" and len(sent) == 1 and int(sent[0][1]["nonce"]) > int(nonce)
+    assert rec["receipt"] == "new" and "unclear_ts" not in rec and any("ký nonce mới" in m for m in logs)
+
+
+def test_a_repeated_502_with_the_money_in_the_wallet_is_not_claimed_again():
+    nonce, sent = str(int(NOW * 1000) - 60000), []
+    rec, _, _ = _poll_once({"nonce": nonce, "receipt": "r"}, (502, None, None), grants_fn=lambda a: [])
+    rec, out, _ = _poll_once(rec, (502, None, None), now=NOW + 300, sent=sent, grants_fn=lambda a: [_batch(NOW + 90)])
+    assert out == "claimed-onchain" and sent == [] and rec["nonce"] is None and "receipt" not in rec
+
+
+def test_a_repeated_502_waits_longer_while_the_wallet_cannot_be_read():
+    def boom(a):
+        raise RuntimeError("explorer down")
+    for bad in (boom, lambda a: None, None):
+        nonce, sent = str(int(NOW * 1000) - 60000), []
+        rec, _, _ = _poll_once({"nonce": nonce, "receipt": "r"}, (502, None, None), grants_fn=bad)
+        rec, out, _ = _poll_once(rec, (502, None, None), now=NOW + fac.UNCLEAR_MAX - 1, sent=sent, grants_fn=bad)
+        assert out == "async-poll-retry:502" and sent == [] and rec["nonce"] == nonce
+        ok = (200, {"success": True, "amount": 10, "txHash": "0x1"}, None)
+        rec, out, _ = _poll_once(rec, (502, None, None), now=NOW + fac.UNCLEAR_MAX + 299, sent=sent, post=[ok], grants_fn=bad)
+        assert out == "claimed" and int(sent[0][1]["nonce"]) > int(nonce)
+
+
+def test_a_repeated_502_respects_the_window_and_the_spend_check():
+    w, t0 = fac.claim_window("11-1"), 1_797_984_000 + 58 * 60               # phút 18; lượt sau ở phút 3 = khung máy nhà
+    st = {"nonce": str((t0 - 60) * 1000), "receipt": "r"}
+    rec, _, _ = _poll_once(st, (502, None, None), now=t0, grants_fn=lambda a: [], window=w)
+    sent = []
+    rec2, out, _ = _poll_once(rec, (502, None, None), now=t0 + 300, sent=sent, grants_fn=lambda a: [], window=w)
+    assert out == "window-wait" and sent == [] and rec2["nonce"] is None and "receipt" not in rec2
+    old = [_batch(t0 - 3600)]                                                # máy nhà nhận 1 giờ trước, chưa chi đủ
+    rec3, out, _ = _poll_once(rec, (502, None, None), now=t0 + 300, sent=sent, grants_fn=lambda a: old, spend_fn=lambda a, t: 0.1)
+    assert out == "wait-spend:0.100" and sent == [] and rec3["nonce"] is None
 
 
 def test_a_clear_answer_restarts_the_unclear_clock():
