@@ -10,7 +10,7 @@ Không cần seed. Mỗi lần chạy (Task Scheduler mỗi 5 phút; mỗi 20 ph
 3. Faucet phải báo đúng testnet + genesis và đang mở (/chain, /limits); không thì hẹn 30 phút.
 4. Gửi chữ ký: nonce đang dở (lần trước lỗi tạm thời) dùng LẠI — faucet hứa cùng nonce không trả hai lần; không có thì
    lấy khung đã tới giờ gần nhất chưa dùng, nonce CAO HƠN mọi nonce đã dùng. Faucet bận / 5xx -> thử lại mỗi 20 giây (faucet hẹn trên 60 giây: chờ đủ giờ hẹn),
-   tối đa 15 lần (~5 phút), giữ nonce; vẫn bận -> nghỉ ~20 phút rồi đợt sau. Kết quả cuối: cấp -> hẹn 24 giờ; từ chối
+   tối đa 30 lần (tới hết khung của máy nhà, ~9 phút), giữ nonce; vẫn bận -> nghỉ ~20 phút rồi đợt sau. Kết quả cuối: cấp -> hẹn 24 giờ; từ chối
    -> bỏ nonce đó, hẹn đúng giờ faucet báo (không báo: 1 giờ với `transfer_failed`, 30 phút với `agent_spend_missing`,
    429 -> 1 giờ, nonce từng bị bận -> ~20 phút rồi dùng khung kế tiếp, còn lại 6 giờ).
    Không bao giờ gõ lặp khi bị từ chối (hướng dẫn chính thức: "Never retry a refusal in a loop").
@@ -43,18 +43,19 @@ from claim_faucet import UA, http_get, http_post  # noqa: E402
 
 DEFAULT_FILE = Path(os.environ.get("USERPROFILE") or Path.home()) / ".flop-faucet" / "faucet_presigned.json"
 EXPLORER = "https://testnet.flopscan.io"
-TRIES = fac.BUSY_TRIES_MAX         # 15
+TRIES = 30                         # riêng máy nhà (chủ ví 25/12 22h25 VN, trước 15); làn Actions vẫn fac.BUSY_TRIES_MAX = 15. Khung 1-11 dừng
+                                   # đợt trước: mỗi lần gửi mất ~23 giây kể cả chờ trả lời nên thực tế ~24 lần mỗi đợt
 PAUSE_SEC = fac.BUSY_PAUSE_SEC     # 20 giây một lần (chủ ví 25/12 tối); faucet hẹn trên 60 giây thì chờ đủ giờ hẹn; đợt mỗi 20 phút (khung giờ)
 CLOSED_WAIT = 1800
 TRANSIENT_WAIT = 900
-# Faucet vẫn bận sau một đợt (tối đa TRIES lần, cách nhau PAUSE_SEC, ~5 phút): hẹn lại 20 phút tính từ ĐẦU đợt (chủ ví chọn 13/12 tối;
-# 15 POST / 20 phút, dưới mức 22 POST / 18 phút từng bị chặn bên dưới).
+# Faucet vẫn bận sau một đợt (tối đa TRIES lần, cách nhau PAUSE_SEC, dừng khi hết khung, ~9 phút): hẹn lại 20 phút tính từ ĐẦU đợt (chủ ví chọn 13/12 tối;
+# đợt ~24 POST / 20 phút: hơn mức 22 POST / 18 phút từng bị chặn bên dưới, nhưng 25/12 gửi 96 POST / giờ (~32 / 20 phút) không bị chặn).
 # KHÔNG rút ngắn: 02/12 thử 300 (gửi liên tục nhịp 20 giây) -> 32 POST trong ~15 phút thì Cloudflare 429 và bắt
 # nghỉ 1 giờ; 03/12 với 900 (nghỉ ~10 phút) -> 15 + 7 = 22 POST trong ~18 phút cũng bị 429. Mỗi lần 429 mất 1 giờ,
-# đắt hơn nhiều so với chờ thêm 10 phút. Cũng KHÔNG tăng TRIES quá 15: 20 lần là sát ngưỡng chặn.
+# đắt hơn nhiều so với chờ thêm 10 phút. Bị 429 lại (nhật ký ghi "edge-rate-limited") thì trả TRIES về 15.
 BUSY_WAIT = 1200
 # KHUNG GIỜ (chủ ví 13/12, đổi 23/12, xem flop_agent_claim.claim_window): máy nhà chỉ GỬI yêu cầu xin ở phút 1..11 của mỗi chu kỳ
-# 20 phút (UTC) — tác vụ phải chạy ở :01:29 / :21:29 / :41:29 (đủ 15 lần x 20 giây trước phút 7); chữ ký sẵn :04/:24/:44Z (ký lại 14/12) luôn rơi vào khung
+# 20 phút (UTC) — tác vụ phải chạy ở :01:29 / :21:29 / :41:29 (~24 lần gửi trước khi khung hết); chữ ký sẵn :04/:24/:44Z (ký lại 14/12) luôn rơi vào khung
 # này. Làn Actions dùng phần còn lại (Variable FLOP_FAUCET_CLAIM_WINDOW=11-1). Biến môi trường cùng tên trên máy đổi được.
 # CANH LIÊN TỤC (chủ ví dùng ngày 25/12, tối 25/12 bỏ, quay về hai làn so le): đo từng phút 24 giờ, faucet chỉ phát ~9% thời gian, đa số đợt 1-5 phút, và khung 1-11
 # chỉ phủ 43% số đó. "all" = mỗi lượt canh /limits gần trọn 20 phút, lượt sau nối ngay; faucet mở mới gửi. Làn Actions phải
