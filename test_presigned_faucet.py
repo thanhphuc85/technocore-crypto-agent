@@ -436,7 +436,7 @@ HOME_W = fac.claim_window("4-14")                             # khung mẫu cho 
 
 
 def test_home_window_matches_task_schedule_and_presigned_slots():
-    w = fac.claim_window(sp.HOME_WINDOW)
+    w = fac.claim_window("1-11")                               # đặt FLOP_FAUCET_CLAIM_WINDOW=1-11 trên máy: cách cũ
     assert w == (60, 660)
     for h in range(24):                                        # chữ ký HH:05Z và lượt :01:29 / :21:29 / :41:29
         assert fac.in_window(DAY0 + h * 3600 + 5 * 60, w)
@@ -588,3 +588,109 @@ def test_home_burst_uses_the_real_clock_for_the_window():
     out = sp.run(_doc(), {}, now, get=_get, post=_post([(503, {"reason": "faucet_busy"})] * sp.TRIES, sent),
                  txs_fn=lambda a: [], sleep=slow, log=lambda m: None, window=HOME_W, clock=lambda: t[0])
     assert out == "busy-retry-later" and len(sent) < sp.TRIES and fac.in_window(t[0], HOME_W)
+
+
+# --- Máy nhà canh liên tục (25/12) ---
+
+SHUT = {"faucet": {"status": "open", "agent": {"claimPath": "/v1/testnet/agent-claims", "queue": {"accepting": False}}}}
+W0 = DAY0 + 20 * 3600 + 11 * 60 + 29                          # phút 11:29 = ngoài khung 1-11 cũ
+
+
+class _World:
+    """Faucet mở trong các khoảng [a, b) giây tính từ W0; đồng hồ thật chạy theo sleep."""
+
+    def __init__(self, opens, answer=(503, {"reason": "faucet_busy", "queue": "busy"}), headers=None, state=None):
+        self.t, self.opens, self.answer, self.headers = float(W0), opens, answer, headers or {}
+        self.st, self.sent, self.polls, self.saves, self.logs = state if state is not None else {}, [], 0, [], []
+
+    def is_open(self):
+        return any(a <= self.t - W0 < b for a, b in self.opens)
+
+    def get(self, url):
+        if url.endswith("/chain"):
+            return 200, {"network": "testnet", "genesisHash": GEN}
+        self.polls += 1
+        return 200, LIMITS if self.is_open() else SHUT
+
+    def post(self, url, body):
+        self.sent.append((self.t - W0, body["nonce"], self.is_open()))
+        return (*self.answer, self.headers)
+
+    def sleep(self, s):
+        self.t += s
+
+    def run(self):
+        return sp.run(_doc(), self.st, self.t, get=self.get, post=self.post, txs_fn=lambda a: [], sleep=self.sleep, log=self.logs.append,
+                      clock=lambda: self.t, watch=True, save=lambda: self.saves.append(json.loads(json.dumps(self.st))))
+
+    def day(self, seconds):
+        """Tác vụ Windows: 5 phút một lần, bỏ qua lần nào lượt cũ còn chạy."""
+        tick = W0
+        while tick < W0 + seconds:
+            if self.t <= tick:
+                self.t = float(tick)
+                self.run()
+            tick += 300
+
+
+def test_home_watches_outside_the_old_window_and_sends_when_it_opens():
+    w = _World([(400, 460)], answer=(200, {"success": True, "txHash": "0xabc"}))
+    assert w.run().startswith("claimed") and len(w.sent) == 1
+    at, _, was_open = w.sent[0]
+    assert was_open and 400 <= at < 400 + sp.WATCH_POLL_SEC
+
+
+def test_home_watch_ends_before_the_task_runs_again_and_frees_an_unsent_signature():
+    w = _World([])
+    assert w.run() == "queue-closed" and w.sent == [] and "pending" not in w.st
+    assert 1200 - 75 < w.t - W0 < 1200 and w.st["next_ts"] <= W0 + 1200      # lượt đúng 20 phút sau chạy ngay
+    assert w.polls <= 1200 // sp.WATCH_POLL_SEC + 2
+
+
+def test_home_watch_misses_no_opening_longer_than_a_minute():
+    opens = [(k * 1130, k * 1130 + 75) for k in range(1, 30)]                 # rơi vào mọi chỗ của chu kỳ, kể cả lúc giao lượt
+    w = _World(opens)
+    w.day(9.5 * 3600)
+    hit = {int(at // 1130) for at, _, _ in w.sent}
+    assert hit == set(range(1, 30)) and all(o for _, _, o in w.sent)
+
+
+def test_home_watch_never_exceeds_the_send_limit_across_runs():
+    w = _World([(0, 10 ** 9)])
+    w.day(6 * 3600)
+    ts = [a for a, _, _ in w.sent]
+    assert min(b - a for a, b in zip(ts, ts[1:])) >= sp.PAUSE_SEC
+    assert max(sum(a <= x < a + sp.WATCH_SPAN for x in ts) for a in ts) == sp.WATCH_SENDS
+    assert len(ts) >= 6 * 3 * sp.WATCH_SENDS * 0.9                           # vẫn dùng gần hết số lần cho phép
+
+
+def test_home_watch_waits_as_long_as_the_faucet_asks_even_across_runs():
+    w = _World([(0, 10 ** 9)], headers={"Retry-After": "900"})
+    w.day(3 * 3600)
+    ts = [a for a, _, _ in w.sent]
+    assert len(ts) >= 8 and min(b - a for a, b in zip(ts, ts[1:])) >= 900
+
+
+def test_home_watch_saves_before_sending_and_keeps_the_receipt():
+    w = _World([(0, 99)], answer=(202, {"status": "pending", "receipt": "0x" + "ab" * 16}), headers={"Retry-After": "999"})
+    assert w.run() == "async-pending"
+    assert w.saves[0]["pending"] == w.sent[0][1] and len(w.saves[0]["sent"]) == 1 and "receipt" not in w.saves[0]
+    assert w.saves[1]["receipt"] == "0x" + "ab" * 16
+    assert not any("ab" * 16 in m for m in w.logs)
+
+
+def test_home_watch_ignores_a_broken_clock_in_the_saved_state():
+    w = _World([(0, 99)], answer=(200, {"success": True, "txHash": "0x1"}),
+               state={"sent": [W0 + 9e6] * 10 + ["x"], "hold_until": W0 + 9e6})
+    assert w.run().startswith("claimed") and w.sent[0][0] < 5
+
+
+def test_home_main_watches_by_default_and_the_env_restores_the_window(monkeypatch, tmp_path):
+    f, seen = tmp_path / "p.json", []
+    f.write_text(json.dumps(_doc()), encoding="utf-8")
+    monkeypatch.setattr(sp, "run", lambda doc, st, now, **kw: seen.append((kw["watch"], kw["window"])) or "x")
+    monkeypatch.delenv("FLOP_FAUCET_CLAIM_WINDOW", raising=False)
+    sp.main(["--file", str(f)])
+    monkeypatch.setenv("FLOP_FAUCET_CLAIM_WINDOW", "1-11")
+    sp.main(["--file", str(f)])
+    assert seen == [(True, None), (False, (60, 660))]
