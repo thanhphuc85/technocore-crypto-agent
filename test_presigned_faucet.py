@@ -503,29 +503,72 @@ def test_home_502_without_a_reason_keeps_the_receipt_then_resends_the_same_nonce
     assert out.startswith("claimed") and sent[0]["nonce"] == nonce and "unclear_ts" not in st
 
 
-def test_home_502_that_stays_switches_to_the_newer_signature():
+def _two():
     cs = sorted(_doc()["claims"], key=lambda c: c["not_before"])
-    old, new = cs[0]["nonce"], cs[1]["nonce"]
-    now, sent, logs = cs[1]["not_before"] + 30, [], []
-    st = {"pending": old, "receipt": "rcpt-SECRET", "busy_nonce": old}
-    assert _resume(st, now, (502, None), sent=sent) == "async-poll-retry:502"      # lần đầu: chưa kết luận
-    assert st["pending"] == old and not sent
-    ok = [(200, {"success": True, "txHash": "0x5"})]
-    out = _resume(st, now + sp.POLL_ERROR_WAIT, (502, None), sent=sent, post=ok, logs=logs)
-    assert out.startswith("claimed") and [x["nonce"] for x in sent] == [new]       # gửi ngay trong lượt đó, chữ ký mới
+    return cs[0]["nonce"], cs[1]["nonce"], cs[1]["not_before"] + 30
+
+
+def _grant(ts, amount="10,000,000,000,000,000,000"):
+    return {"hash": "0xg", "timestamp": ts * 1000, "success": True, "section": "balances", "method": "transferKeepAlive",
+            "sender": "5Fau", "params": [{"Id": ADDR}, amount]}
+
+
+def test_home_502_that_stays_switches_to_the_newer_signature():
+    old, new, now = _two()
+    st, sent, naps, logs = {"pending": old, "receipt": "rcpt-SECRET", "busy_nonce": old}, [], [], []
+    out = sp.run(_doc(), st, now, get=_get_async, txs_fn=lambda a: [], sleep=naps.append, log=logs.append,
+                 get_receipt=_poll([(502, None), (502, None)], []), post=_post([(200, {"success": True, "txHash": "0x5"})], sent))
+    assert naps == [60] and out.startswith("claimed") and [x["nonce"] for x in sent] == [new]
     assert old in st["used"] and not {"receipt", "unclear_ts", "busy_nonce"} & set(st)
     assert any("chữ ký mới hơn" in m for m in logs) and not any("SECRET" in m for m in logs)
 
 
 def test_home_only_a_lasting_502_drops_the_signature():
-    cs = sorted(_doc()["claims"], key=lambda c: c["not_before"])
-    old, now = cs[0]["nonce"], cs[1]["not_before"] + 30
-    for code, age in [(503, 600), (504, 600), (520, 600), (429, 600), (502, 200)]:
-        st = {"pending": old, "receipt": "r", "unclear_ts": now - age}
+    old, _, now = _two()
+    for code in (503, 504, 520, 429):
+        st = {"pending": old, "receipt": "r", "unclear_ts": now - 600}
         assert _resume(st, now, (code, None)) == f"async-poll-retry:{code}"
         assert st["pending"] == old and st["receipt"] == "r" and old not in st.get("used", [])
-    st = {"pending": old, "receipt": "r", "unclear_ts": now - 600}
-    assert _resume(st, now, (200, {"status": "finalized", "txHash": "0x7"})).startswith("claimed-async")
+    st, sent = {"pending": old, "receipt": "r"}, []                                 # 502 một lần rồi có kết quả: vẫn là chữ ký cũ
+    out = sp.run(_doc(), st, now, get=_get_async, txs_fn=lambda a: [], sleep=lambda s: None, log=lambda m: None, post=_post([], sent),
+                 get_receipt=_poll([(502, None), (200, {"status": "finalized", "txHash": "0x7"})], []))
+    assert out.startswith("claimed-async") and not sent and "unclear_ts" not in st
+
+
+def test_home_502_then_a_late_grant_does_not_claim_again():
+    old, _, now = _two()
+    st, sent, reads = {"pending": old, "receipt": "r", "last_ok_ts": now - 7200}, [], []
+
+    def txs(a):
+        reads.append(a)
+        return [] if len(reads) == 1 else [_grant(now - 20)]
+    out = sp.run(_doc(), st, now, get=_get_async, txs_fn=txs, sleep=lambda s: None, log=lambda m: None, spend_fn=lambda a, t: 1.0,
+                 get_receipt=_poll([(502, None), (502, None)], []), post=_post([], sent))
+    assert out == "claimed-late" and not sent and st["last_ok_ts"] == now - 20 and st["next_ts"] == now + sp.REFILL_RETRY
+
+
+def test_home_502_with_only_the_old_grant_claims_again():
+    old, new, now = _two()
+    st, sent = {"pending": old, "receipt": "r", "last_ok_ts": now - 7200}, []       # khoản cũ vẫn nằm trong lịch sử ví
+    out = sp.run(_doc(), st, now, get=_get_async, txs_fn=lambda a: [_grant(now - 7200)], sleep=lambda s: None, log=lambda m: None,
+                 spend_fn=lambda a, t: 1.0, get_receipt=_poll([(502, None), (502, None)], []),
+                 post=_post([(200, {"success": True, "txHash": "0x5"})], sent))
+    assert out.startswith("claimed:") and [x["nonce"] for x in sent] == [new]
+
+
+def test_home_watch_claims_again_within_minutes_of_a_502():
+    w = _World([(0, 10 ** 9)], answer=(202, {"status": "pending", "receipt": "r"}), headers={"Retry-After": "24"})
+    w.t = float(W0 + 600)
+    old = _doc()["claims"][0]["nonce"]
+    w.st.update(pending=old)
+    polls = iter([(202, {"status": "pending"})] * 3 + [(502, None)] * 2 + [(200, {"status": "finalized", "txHash": "0x9"})])
+    out = sp.run(_doc(), w.st, w.t, get=lambda u: (200, _get_async(u)[1]) if u.endswith("/chain") else w.get(u), post=w.post,
+                 txs_fn=lambda a: [], sleep=w.sleep, log=w.logs.append, clock=lambda: w.t, watch=True,
+                 save=lambda: w.saves.append(dict(w.st)), get_receipt=lambda u, r: (*next(polls), {"Retry-After": "24"}))
+    assert out.startswith("claimed-async:finalized") and len(w.sent) == 2
+    (a, n1, _), (b, n2, _) = w.sent
+    assert n1 == old and int(n2) > int(n1) and b - a <= 200                         # trước: bỏ lượt, ~8 phút sau mới xin lại
+    assert any(s.get("receipt") is None and old in (s.get("used") or []) for s in w.saves)
 
 
 def test_home_transfer_failed_in_reason_is_final_and_logged():
