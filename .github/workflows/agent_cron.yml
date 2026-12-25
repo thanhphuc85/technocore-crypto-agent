@@ -28,6 +28,38 @@ permissions:
   contents: read
 
 jobs:
+  # 25/12: lịch của miner_autolist.yml bị GitHub chạy trễ / bỏ lượt (đặt 4 lần mỗi ngày, thực tế 3, cách nhau 4,5-11 giờ) trong
+  # khi mỗi lần quét thay 26/30 miner. Workflow này được gọi đều từ ngoài nên tự kích hoạt lần quét khi lần gần nhất đã quá
+  # 2 giờ. Tính theo lần chạy gần nhất BẤT KỂ kết quả: lần quét hỏng không bị gọi lại mỗi 5 phút.
+  # Job RIÊNG để quyền `actions: write` không nằm cùng chỗ với seed: không checkout, không secret, không chạy mã của repo.
+  refresh-autolist:
+    if: vars.FLOP_DIRECT_AUTO_MINERS == 'on' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      - name: Start a miner scan when the last one is old
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          MAX_AGE_SEC: '7200'
+        run: |
+          api="repos/$REPO/actions/workflows/miner_autolist.yml"
+          # Lỗi API ở đây chỉ cảnh báo: danh sách cũ vẫn dùng được, lượt sau (5 phút) thử lại.
+          if ! last=$(gh api "$api/runs?branch=main&per_page=1" --jq '.workflow_runs[0].created_at // ""'); then
+            echo "::warning title=miner-autolist::khong doc duoc lan quet gan nhat"; exit 0
+          fi
+          if [ -n "$last" ]; then
+            age=$(( $(date -u +%s) - $(date -u -d "$last" +%s) ))
+            if [ "$age" -lt "$MAX_AGE_SEC" ]; then echo "[autolist] lan quet gan nhat $((age / 60)) phut truoc - chua can quet"; exit 0; fi
+          fi
+          if gh api -X POST "$api/dispatches" -f ref=main -f 'inputs[quiet]=true'; then
+            echo "[autolist] lan quet gan nhat: ${last:-chua co} - da goi quet lai"
+          else
+            echo "::warning title=miner-autolist::khong goi duoc lan quet moi"
+          fi
+
   run-agent:
     # Ghim image: ubuntu-latest chuyển sang 26.04 dần từ 19/10 tới 19/11/2026 — đúng giữa
     # ngày testnet 3/11. Không để môi trường chạy tự đổi vào hôm quan trọng nhất; job
@@ -88,7 +120,7 @@ jobs:
           restore-keys: |
             technocore-state-
 
-      # Danh sách miner TỰ ĐỘNG (workflow miner-autolist, mỗi ngày). Chỉ dùng khi FLOP_DIRECT_AUTO_MINERS=on; thiếu cache
+      # Danh sách miner TỰ ĐỘNG (workflow miner-autolist, khoảng 2 giờ một lần, xem job refresh-autolist). Chỉ dùng khi FLOP_DIRECT_AUTO_MINERS=on; thiếu cache
       # -> agent chạy với FLOP_DIRECT_MINERS như cũ.
       - name: Restore miner autolist
         if: vars.FLOP_DIRECT_AUTO_MINERS == 'on'
