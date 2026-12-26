@@ -3,6 +3,7 @@
 CLI chính thức và explorer được giả (runner/fetch_channel tiêm vào): không Docker, không Node, không mạng."""
 import json
 import os
+import re
 import time
 
 import pytest
@@ -1492,11 +1493,18 @@ def test_direct_deadline_defaults_and_clamps(monkeypatch):
     monkeypatch.setenv("FLOP_DIRECT_RUN_BUDGET_SEC", "2400")
     assert ac.direct_deadline() == 3400.0
     monkeypatch.setenv("FLOP_DIRECT_RUN_BUDGET_SEC", "2700")              # phiên 2100 s + biên vừa lượt
-    assert ac.direct_deadline() == 3700.0 and ac.DIRECT_BUDGET_MAX_SEC == 3400.0
+    assert ac.direct_deadline() == 3700.0 and ac.DIRECT_BUDGET_MAX_SEC == 4500.0
     monkeypatch.setenv("FLOP_DIRECT_RUN_BUDGET_SEC", "5000")
     assert ac.direct_deadline() == 1000.0 + ac.DIRECT_BUDGET_MAX_SEC
     monkeypatch.setattr(ac, "_RUN_STARTED", None)
     assert ac.direct_deadline() == float("inf")
+
+
+def test_the_job_outlives_the_longest_direct_step():
+    # Job bị GitHub giết giữa phiên = cọc kẹt: luôn chừa >= 15 phút sau hạn bước mua trực tiếp.
+    y = open(os.path.join(os.path.dirname(os.path.abspath(ac.__file__)), ".github", "workflows", "agent_cron.yml"), encoding="utf-8").read()
+    longest = max(int(x) for x in re.findall(r"^    timeout-minutes: (\d+)", y, re.M))
+    assert longest * 60 >= ac.DIRECT_BUDGET_MAX_SEC + 15 * 60
 
 
 def test_agent_filters_expired_offers_and_passes_the_indexer(monkeypatch):
