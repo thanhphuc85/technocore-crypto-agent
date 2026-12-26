@@ -21,7 +21,7 @@ Env (Repo Variables):
   FLOP_FAUCET_AGENT_CLAIM      on -> bật (mặc định tắt).
   FLOP_FAUCET_TESTNET_URL      gốc faucet testnet (mặc định https://faucet.flop.network).
   FLOP_FAUCET_TESTNET_GENESIS  genesis testnet phải khớp (mặc định hash công bố 2026-11-24).
-  FLOP_FAUCET_BUSY_TRIES       số lần gửi trong MỘT lượt khi faucet bận (mặc định 1 = như cũ; tối đa 20). >1 -> giống
+  FLOP_FAUCET_BUSY_TRIES       số lần gửi trong MỘT lượt khi faucet bận (mặc định 1 = như cũ; tối đa 30). >1 -> giống
                                máy nhà (tools/send_presigned_claim.py): cách nhau BUSY_PAUSE_SEC, hết đợt nghỉ
                                BUSY_BURST_WAIT tính từ đầu đợt.
 """
@@ -43,12 +43,13 @@ REFUSE_MIN = 6 * 3600              # bị từ chối không kèm giờ chờ ->
 # `queue: "busy"` (edge/proxy đầy, chưa tới faucet) -> giữ nonce, chờ Retry-After, gửi lại đúng yêu cầu. Fork huongswt 07/12: 129 lượt liền gửi
 # lại cùng nonce khi bận. Faucet không báo giờ chờ -> BUSY_RETRY.
 BUSY_RETRY = 300
-# ĐỢT GỬI KHI BẬN (FLOP_FAUCET_BUSY_TRIES > 1): gửi lại trong cùng lượt. Chủ ví chọn 25/12 tối (như 14–22/12): tối đa 15 lần,
-# cách nhau 20 giây (~5 phút), đợt kế 20 phút tính từ đầu đợt, hai làn so le theo khung giờ. Faucet thường hẹn 21–36 giây, nên nhịp này
+# ĐỢT GỬI KHI BẬN (FLOP_FAUCET_BUSY_TRIES > 1): gửi lại trong cùng lượt. Cách nhau 20 giây, đợt kế 20 phút tính từ đầu đợt,
+# hai làn so le theo khung giờ. Tối đa 30 lần như máy nhà (26/12, trước 15): làn này gửi xong 15 lần ở phút 18–19 rồi bỏ trống ~2 phút cuối
+# khung 11–1; nay gửi tới hết khung (~22 lần), không lấn khung máy nhà. Faucet thường hẹn 21–36 giây, nên nhịp này
 # sớm hơn giờ hẹn vài giây (llms.txt: "wait `Retry-After`"); hẹn trên BUSY_HONOR_OVER giây là lời nhắc khác thường -> chờ đủ giờ hẹn.
-# SÁT NGƯỠNG CHẶN: máy nhà 02–03/12 bị Cloudflare chặn 1 giờ khi 22 POST / ~18 phút và 32 POST / ~15 phút. KHÔNG tăng thêm;
-# bị 429 lại thì quay về 15 lần x 30 giây.
-BUSY_TRIES_MAX = 15
+# SÁT NGƯỠNG CHẶN: máy nhà 02–03/12 bị Cloudflare chặn 1 giờ khi 22 POST / ~18 phút và 32 POST / ~15 phút. Máy nhà gửi ~24 lần
+# mỗi 20 phút từ 25/12 tối chưa bị chặn. KHÔNG tăng nhịp thêm; bị 429 lại thì đặt FLOP_FAUCET_BUSY_TRIES về 15.
+BUSY_TRIES_MAX = 30
 # Nghỉ giữa hai lần gửi, cũng là mức tối thiểu (01/12 faucet hẹn 1 giây, làm theo thì lần thứ 4 bị Cloudflare chặn).
 BUSY_PAUSE_SEC = 20
 BUSY_HONOR_OVER = 60

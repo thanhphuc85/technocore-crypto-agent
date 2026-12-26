@@ -377,14 +377,14 @@ def test_faucet_queue_busy_without_edge_flag_still_signs_a_higher_nonce():
 def test_busy_tries_env_default_and_clamp(monkeypatch):
     monkeypatch.delenv("FLOP_FAUCET_BUSY_TRIES", raising=False)
     assert fac.busy_tries() == 1
-    for raw, want in (("15", 15), ("99", fac.BUSY_TRIES_MAX), ("0", 1), ("-3", 1), ("abc", 1), ("", 1)):
+    for raw, want in (("15", 15), ("30", 30), ("99", fac.BUSY_TRIES_MAX), ("0", 1), ("-3", 1), ("abc", 1), ("", 1)):
         monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", raw)
         assert fac.busy_tries() == want
 
 
-def test_burst_cadence_15_sends_20_seconds_apart():
-    # chủ ví 25/12 tối: 15 lần cách nhau 20 giây, mỗi 20 phút một đợt
-    assert (fac.BUSY_TRIES_MAX, fac.BUSY_PAUSE_SEC, fac.BUSY_BURST_WAIT) == (15, 20, 1200)
+def test_burst_cadence_30_sends_20_seconds_apart():
+    # 26/12: tối đa 30 lần như máy nhà, cách nhau 20 giây, mỗi 20 phút một đợt
+    assert (fac.BUSY_TRIES_MAX, fac.BUSY_PAUSE_SEC, fac.BUSY_BURST_WAIT) == (30, 20, 1200)
     assert (fac.BUSY_TRIES_MAX - 1) * fac.BUSY_PAUSE_SEC < fac.BUSY_BURST_WAIT
 
 
@@ -515,6 +515,23 @@ def test_burst_stops_before_window_closes_then_next_window(monkeypatch):
     assert 1 < n < 15
     assert out == "busy-edge-keep-nonce:503" and len(sent) == n and len(slept) == n - 1
     assert rec["next_ts"] == CYCLE0 + 1200 + 840             # đầu khung kế tiếp của làn này
+
+
+def test_30_tries_fill_the_actions_window_without_entering_the_home_window(monkeypatch):
+    # làn Actions bắt đầu ~phút 12:45 của chu kỳ 20 phút, mỗi lần gửi ~22 giây kể cả chờ trả lời: 15 lần hết ở phút ~18
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "30")
+    w, home = fac.claim_window("11-1"), fac.claim_window("1-11")
+    t, at = [CYCLE0 + 12 * 60 + 45], []
+
+    def send(url, body):
+        at.append(t[0])
+        t[0] += 2
+        return 503, {"reason": "faucet_busy", "queue": "busy", "retryAfterSeconds": 28}, None
+
+    rec, out, _ = fac.run_step({}, KEY, ADDR, t[0], _get(), send, sleep=lambda x: t.__setitem__(0, t[0] + x),
+                               log=lambda m: None, window=w, clock=lambda: t[0])
+    assert out == "busy-edge-keep-nonce:503" and 18 <= len(at) < 30
+    assert all(fac.in_window(x, w) and not fac.in_window(x, home) for x in at) and at[-1] - at[0] > 7 * 60
 
 
 def test_nonce_reused_signs_above_faucet_floor_instead_of_6h(monkeypatch):
@@ -772,7 +789,7 @@ def test_burst_waits_for_the_queue_to_open_before_every_send(monkeypatch):
                                _post([_busy(31), (200, {"success": True, "txHash": "0x1", "amount": "10"}, None)], sent),
                                sleep=slept.append, log=logs.append)
     assert out == "claimed" and len(sent) == 2 and slept == [10, 10, 20, 10, 10]
-    assert sent[0][1]["nonce"] == sent[1][1]["nonce"] and "[1/15]" in "".join(logs)   # lần hỏi không tính là lần gửi
+    assert sent[0][1]["nonce"] == sent[1][1]["nonce"] and "[1/20]" in "".join(logs)   # lần hỏi không tính là lần gửi
     assert sum("đang đóng" in m for m in logs) == 3 and sum("mở lại" in m for m in logs) == 2
 
 

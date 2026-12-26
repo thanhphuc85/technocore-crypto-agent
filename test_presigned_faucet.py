@@ -437,8 +437,8 @@ def test_long_retry_after_defers_to_the_next_scheduled_run():
 
 
 def test_busy_cadence_30_sends_20_seconds_apart():
-    # chủ ví 25/12 22h25: máy nhà 30 lần (làn Actions 15) cách nhau 20 giây, mỗi 20 phút một đợt; đợt phải xong trước giờ đợt kế
-    assert (sp.TRIES, fac.BUSY_TRIES_MAX, sp.PAUSE_SEC, sp.BUSY_WAIT) == (30, 15, 20, 1200)
+    # chủ ví 25/12 22h25: máy nhà 30 lần (làn Actions cũng 30 từ 26/12) cách nhau 20 giây, mỗi 20 phút một đợt; đợt phải xong trước giờ đợt kế
+    assert (sp.TRIES, fac.BUSY_TRIES_MAX, sp.PAUSE_SEC, sp.BUSY_WAIT) == (30, 30, 20, 1200)
     assert (sp.TRIES - 1) * sp.PAUSE_SEC < sp.BUSY_WAIT
 
 

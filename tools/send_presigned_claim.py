@@ -43,7 +43,7 @@ from claim_faucet import UA, http_get, http_post  # noqa: E402
 
 DEFAULT_FILE = Path(os.environ.get("USERPROFILE") or Path.home()) / ".flop-faucet" / "faucet_presigned.json"
 EXPLORER = "https://testnet.flopscan.io"
-TRIES = 30                         # riêng máy nhà (chủ ví 25/12 22h25 VN, trước 15); làn Actions vẫn fac.BUSY_TRIES_MAX = 15. Khung 1-11 dừng
+TRIES = 30                         # chủ ví 25/12 22h25 VN, trước 15; làn Actions cũng tối đa 30 từ 26/12 (fac.BUSY_TRIES_MAX). Khung 1-11 dừng
                                    # đợt trước: mỗi lần gửi mất ~23 giây kể cả chờ trả lời nên thực tế ~24 lần mỗi đợt
 PAUSE_SEC = fac.BUSY_PAUSE_SEC     # 20 giây một lần (chủ ví 25/12 tối); faucet hẹn trên 60 giây thì chờ đủ giờ hẹn; đợt mỗi 20 phút (khung giờ)
 CLOSED_WAIT = 1800
