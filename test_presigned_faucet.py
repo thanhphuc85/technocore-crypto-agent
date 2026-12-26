@@ -813,3 +813,72 @@ def test_home_main_uses_its_window_by_default_and_the_env_can_watch_all_the_time
     monkeypatch.setenv("FLOP_FAUCET_CLAIM_WINDOW", "all")
     sp.main(["--file", str(f)])
     assert seen == [(False, (60, 660)), (True, None)]
+
+
+# --- máy nhà gửi đồng bộ (26/12) -----------------------------------------------------------------------------------
+def _timeout_then(answers, sent):
+    """Lần gửi có câu trả lời là Exception thì ném ra (faucet giữ kết nối tới hết giờ chờ)."""
+    def post(url, body):
+        sent.append(dict(body))
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a[0], a[1], {}
+    return post
+
+
+def test_home_sync_sends_without_async_and_takes_the_direct_answer():
+    sent, st = [], {}
+    post = _post([(503, {"reason": "faucet_busy", "queue": "busy"}), (200, {"success": True, "txHash": "0x7"})], sent)
+    out = sp.run(_doc(), st, DAY0 + 20 * 3600, get=_get_async, post=post, txs_fn=lambda a: [], sleep=lambda s: None, sync=True)
+    assert out.startswith("claimed:") and len(sent) == 2 and all("async" not in b for b in sent)
+    assert sent[0]["nonce"] == sent[1]["nonce"] and "pending" not in st
+
+
+def test_home_sync_stops_when_the_money_arrives_after_a_held_connection(monkeypatch):
+    now, sent, st = DAY0 + 20 * 3600, [], {}
+    monkeypatch.setattr(sp.fac, "incoming_grants", lambda txs, a: txs)
+    arrived = lambda a: [{"ts": now + 90, "amount": 10.0}] if sent else []          # noqa: E731
+    out = sp.run(_doc(), st, now, get=_get_async, post=_timeout_then([type("ReadTimeout", (Exception,), {})()], sent), txs_fn=arrived,
+                 sleep=lambda s: None, sync=True, clock=lambda: now + 100)
+    assert out == "claimed-late" and len(sent) == 1 and st["last_ok_ts"] == now + 90
+    assert "pending" not in st and sent[0]["nonce"] in st["used"]
+
+
+def test_home_sync_retries_the_same_nonce_when_a_held_connection_paid_nothing():
+    sent, st = [], {}
+    out = sp.run(_doc(), st, DAY0 + 20 * 3600, get=_get_async, txs_fn=lambda a: [], sleep=lambda s: None, sync=True,
+                 post=_timeout_then([type("ReadTimeout", (Exception,), {})(), (200, {"success": True, "txHash": "0x8"})], sent))
+    assert out.startswith("claimed:") and len(sent) == 2 and sent[0]["nonce"] == sent[1]["nonce"]
+
+
+def test_home_sync_502_changes_signature_only_when_the_wallet_is_readable_and_unpaid():
+    now, st, s1 = DAY0 + 20 * 3600, {}, []
+    out = sp.run(_doc(), st, now, get=_get_async, post=_post([(502, None)], s1), txs_fn=lambda a: [], sleep=lambda s: None, sync=True)
+    old = s1[0]["nonce"]
+    assert out == "sync-502" and st["pending"] == old and st["next_ts"] == now + sp.RENEW_AFTER
+    doc, later = _doc(), now + 300                                      # 20:05Z: chữ ký giờ kế vừa tới giờ
+    ok = (200, {"success": True, "txHash": "0x9"})
+    blind, s2 = json.loads(json.dumps(st)), []                                      # không đọc được ví: giữ chữ ký cũ
+    sp.run(doc, blind, later, get=_get_async, post=_post([ok], s2), txs_fn=lambda a: None, sleep=lambda s: None, sync=True)
+    assert s2[0]["nonce"] == old
+    s3 = []
+    sp.run(doc, st, later, get=_get_async, post=_post([ok], s3), txs_fn=lambda a: [], sleep=lambda s: None, sync=True)
+    assert int(s3[0]["nonce"]) > int(old) and old in st["used"] and "sync_502" not in st
+
+
+def test_home_sync_is_on_unless_switched_off_and_waits_long_enough(monkeypatch):
+    monkeypatch.delenv("FLOP_FAUCET_SYNC", raising=False)
+    assert sp.home_sync() is True
+    monkeypatch.setenv("FLOP_FAUCET_SYNC", "off")
+    assert sp.home_sync() is False
+    seen = {}
+
+    class R:
+        status_code, content, headers = 200, b"{}", {}
+
+        def json(self):
+            return {}
+    monkeypatch.setattr(sp.requests, "post", lambda url, **k: seen.update(k) or R())
+    sp.http_post_sync("https://x", {"a": 1})
+    assert seen["timeout"] == sp.fac.SYNC_POST_TIMEOUT == 100
