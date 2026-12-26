@@ -93,6 +93,9 @@ UNCLEAR_MAX = 900
 # ở đường này 502 = hỏng, "sign a higher nonce". Chữ ký cũ gửi lại được nhận 5 lần (24-25/12), hỏng cả 5. Nên: hỏi lại ở lượt sau, cách
 # ít nhất RENEW_AFTER giây; vẫn 502 thì bỏ nonce cũ, đợt kế ký nonce mới. Ví phải đọc được và chưa có tiền về; không đọc được thì đợi tới UNCLEAR_MAX.
 RENEW_AFTER = 60
+# Đơn đồng bộ hết giờ chờ (faucet giữ kết nối rồi không trả lời): giữ nonce trong đợt; sau ngần này giây mà ví đọc được vẫn
+# chưa có tiền thì ký nonce mới. Giữ mãi thì làn kia lọt cửa với nonce cao hơn là nó vô dụng (26/12: giữ 3 giờ, nhận 409).
+TIMEOUT_RENEW = 300
 # GỬI ĐỒNG BỘ (FLOP_FAUCET_SYNC=on, 26/12): không kèm "async", faucet giữ kết nối tới khi có kết quả nên không qua làn biên
 # nhận. Lý do thử: 24-26/12 đơn async được nhận 23 lần chỉ 3 lần có tiền, trong khi faucet vẫn trả ~200 ví mỗi 2 phút.
 # Hết giờ chờ / mất phản hồi = chưa rõ -> gửi lại CÙNG nonce (llms.txt). 502 không kèm lý do -> dừng đợt, lượt sau đọc ví:
@@ -460,7 +463,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         s502 = rec.get("sync_502")
         if (isinstance(s502, list) and len(s502) == 2 and s502[0] == pend and wallet_read and not rec.get("receipt")
                 and now_i - s502[1] >= RENEW_AFTER):
-            log("[claim] đơn đồng bộ gặp 502, ví chưa có tiền — ký nonce mới")
+            log("[claim] đơn đồng bộ gặp 502 / hết giờ chờ, ví chưa có tiền — ký nonce mới")
             rec["nonce"] = None
         if born is not None and now_i - born > NONCE_MAX_AGE:
             rec["nonce"] = None                        # quá lâu không có kết quả cuối: nonce mới (faucet chặn trả 2 lần)
@@ -616,7 +619,9 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
             sent_n += 1
             st, body, hdr = http_post(f"{base}{path}", req)
         except Exception as e:
-            rec["maybe_in"] = nonce              # có thể đã tới faucet: giữ nonce này qua các đợt
+            rec["maybe_in"] = nonce              # có thể đã tới faucet: giữ nonce này
+            if not use_async and sync_claims():
+                rec["sync_502"] = [nonce, int(t_now()) + TIMEOUT_RENEW - RENEW_AFTER]
             if again(0, type(e).__name__):
                 continue
             return done(f"error-post:{type(e).__name__}",                    # giữ nonce: gửi lại an toàn
