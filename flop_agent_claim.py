@@ -593,6 +593,12 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
             return max(next_window_start(t_now(), window) - now_i, napped[0] + (wait or 0))
         return max(BUSY_BURST_WAIT, napped[0] + (wait or 0)) if tries > 1 else single
 
+    if rec.get("nonce") and rec.get("edge_nonce") == rec["nonce"] and not rec.get("receipt"):
+        # Đợt trước chỉ bị báo đầy ở cổng: nonce này chưa tới faucet. Ký mới để luôn cao hơn nonce làn máy nhà đã dùng;
+        # giữ nonce cũ thì lúc lọt cửa sẽ nhận 409 nonce_reused, mất lượt.
+        rec["nonce"] = None
+    rec.pop("edge_nonce", None)
+
     sig_tries = 0
     while sig_tries < 2:
         shut = wait_open(lambda: http_get(f"{base}/limits"), nap, can_wait, log) if tries > 1 else ""
@@ -610,6 +616,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
             sent_n += 1
             st, body, hdr = http_post(f"{base}{path}", req)
         except Exception as e:
+            rec["maybe_in"] = nonce              # có thể đã tới faucet: giữ nonce này qua các đợt
             if again(0, type(e).__name__):
                 continue
             return done(f"error-post:{type(e).__name__}",                    # giữ nonce: gửi lại an toàn
@@ -617,6 +624,8 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         body = body if isinstance(body, dict) else {}
         reason = str(body.get("reason") or "")[:60]
         wait = _wait_s(hdr, body)
+        if not (reason == "faucet_busy" and str(body.get("queue") or "") == "busy"):
+            rec["maybe_in"] = nonce
         if st == 200 and body.get("success") is True:
             rec["variant"] = "wrapped" if wrapped else "raw"
             return granted(body.get("amount"), body.get("txHash"), body.get("tier"), "claimed")
@@ -651,6 +660,8 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
             # nonce này: GIỮ nonce, chờ Retry-After rồi gửi lại ĐÚNG yêu cầu đã ký.
             if again(st, "faucet_busy edge", wait):
                 continue
+            if rec.get("maybe_in") != nonce:
+                rec["edge_nonce"] = nonce                       # chưa lần nào tới faucet: đợt sau ký nonce mới
             return done(f"busy-edge-keep-nonce:{st}",
                         retry=busy_retry(wait, max(60, wait) if wait is not None else BUSY_RETRY))
         if reason == "faucet_busy" and rec.get("queued") != nonce:

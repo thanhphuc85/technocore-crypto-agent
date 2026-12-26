@@ -277,7 +277,10 @@ def _max_nonce(nonces) -> int:
     return max((_nonce_int(n) for n in nonces), default=-1)
 
 
-def pick(doc: dict, state: dict, now: float):
+LEAD_SEC = 240      # đợt máy nhà mở ở phút 1, khung chữ ký ở phút 4: lấy luôn khung sắp tới, để nonce cao hơn làn Actions
+
+
+def pick(doc: dict, state: dict, now: float, lead: float = 0):
     """Chữ ký sẽ gửi: nonce đang dở nếu có; không thì khung đã tới giờ (không quá STALE_SLOT_SEC) mới nhất chưa dùng."""
     claims = [c for c in doc.get("claims") or [] if isinstance(c, dict)]
     pend = state.get("pending")
@@ -288,7 +291,7 @@ def pick(doc: dict, state: dict, now: float):
     used = set(state.get("used") or [])
     floor = max(_max_nonce(used), _nonce_int(state.get("nonce_floor")))   # faucet: nonce mới phải CAO HƠN mốc
     due = [c for c in claims if c.get("nonce") not in used and _nonce_int(c.get("nonce")) > floor
-           and now - STALE_SLOT_SEC <= int(c.get("not_before") or 0) <= now]
+           and now - STALE_SLOT_SEC <= int(c.get("not_before") or 0) <= now + lead]
     return max(due, key=lambda c: int(c["not_before"])) if due else None
 
 
@@ -332,6 +335,15 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         for k in ("pending", "busy_nonce", "sync_502"):
             state.pop(k, None)
         log("đơn đồng bộ gặp 502, ví chưa có tiền — dùng chữ ký mới hơn")
+    # Nonce dở mới chỉ bị báo đầy ở cổng (chưa tới faucet): đổi sang chữ ký mới nhất. Giữ mãi thì làn kia lọt cửa với nonce
+    # cao hơn là nó thành vô dụng: 26/12 giữ nonce 14:24 tới 16:29, lần duy nhất lọt cửa nhận 409 nonce_reused.
+    lead = LEAD_SEC if window is not None else 0
+    old = state.get("pending")
+    if old and old == state.get("busy_nonce") and old != state.get("maybe_in") and not state.get("receipt") \
+            and pick(doc, {**state, "pending": None, "used": [*(state.get("used") or []), old]}, now, lead) is not None:
+        state.setdefault("used", []).append(old)
+        for k in ("pending", "busy_nonce"):
+            state.pop(k, None)
     if last and now - last < fac.DAY and not state.get("pending"):
         spent = spend_fn(addr, last)
         if spent is not None and spent < REFILL_MIN_SPEND:
@@ -379,7 +391,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             return out
         if state.get("last_refusal") == RENEWED and late_grant():
             return "claimed-late"
-    c = pick(doc, state, now)
+    c = pick(doc, state, now, lead)
     if c is None:
         left = sum(1 for x in doc.get("claims") or [] if int(x.get("not_before") or 0) > now)
         nxt = _next_slot(doc, state, now)
@@ -456,6 +468,8 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         reason = str(body.get("reason") or "")[:60]
         detail = reason or str(body.get("error") or "")[:60]   # faucet 01/12 trả {"error": "Faucet busy; ..."}
         wait = fac._wait_s(hdr, body)
+        if not (reason == "faucet_busy" and str(body.get("queue") or "") == "busy"):
+            state["maybe_in"] = c["nonce"]                      # có thể đã tới faucet: giữ nonce này qua các đợt
         if st == 200 and body.get("success") is True:
             _granted(state, c["nonce"], now, body.get("txHash"))
             return f"claimed:{state['last_tx'][:18]}"

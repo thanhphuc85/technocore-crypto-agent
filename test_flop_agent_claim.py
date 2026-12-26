@@ -353,8 +353,9 @@ def test_no_async_without_chain_flag_or_receipt_reader():
     assert all("async" not in body for _, body in sent)
 
 
-def test_edge_queue_busy_keeps_the_same_nonce():
-    # llms.txt 10/12: `queue: "busy"` = edge/proxy đầy trước khi tới faucet -> gửi lại ĐÚNG yêu cầu sau Retry-After.
+def test_edge_queue_busy_signs_a_fresh_nonce_at_the_next_burst():
+    # `queue: "busy"` = đầy trước khi tới faucet: giữ nonce trong đợt, đợt sau ký mới để luôn cao hơn nonce làn máy nhà
+    # (26/12: nonce giữ 2 giờ, lúc lọt cửa nhận 409 nonce_reused).
     sent = []
     busy = (503, {"reason": "faucet_busy", "queue": "busy"}, {"Retry-After": "90"})
     rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([busy], sent))
@@ -362,7 +363,26 @@ def test_edge_queue_busy_keeps_the_same_nonce():
     assert rec["next_ts"] == int(NOW) + 90
     ok = (200, {"success": True, "amount": 10, "txHash": "0x1"}, None)
     rec2, out2, _ = fac.run_step(rec, KEY, ADDR, NOW + 300, _get(), _post([ok], sent))
-    assert out2 == "claimed" and sent[1][1]["nonce"] == sent[0][1]["nonce"]
+    assert out2 == "claimed" and int(sent[1][1]["nonce"]) == int((NOW + 300) * 1000) > int(sent[0][1]["nonce"])
+
+
+def test_a_nonce_that_may_have_reached_the_faucet_is_kept_after_edge_busy(monkeypatch):
+    # Hết giờ chờ (có thể đã tới faucet) rồi mới báo đầy ở cổng: phải giữ ĐÚNG nonce đó cho đợt sau.
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "2")
+    sent, n = [], [0]
+
+    def post(url, req):
+        sent.append(req)
+        n[0] += 1
+        if n[0] == 1:
+            raise TimeoutError("x")
+        return (503, {"reason": "faucet_busy", "queue": "busy"}, {"Retry-After": "20"}) if n[0] < 4 else \
+            (200, {"success": True, "amount": 10, "txHash": "0x1"}, None)
+
+    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), post, sleep=lambda s: None)
+    assert out == "busy-edge-keep-nonce:503" and rec["nonce"] == sent[0]["nonce"]
+    rec, out, _ = fac.run_step(rec, KEY, ADDR, NOW + 1200, _get(), post, sleep=lambda s: None)
+    assert out == "claimed" and {r["nonce"] for r in sent} == {sent[0]["nonce"]}
 
 
 def test_faucet_queue_busy_without_edge_flag_still_signs_a_higher_nonce():
