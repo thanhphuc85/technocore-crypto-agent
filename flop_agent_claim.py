@@ -93,6 +93,11 @@ UNCLEAR_MAX = 900
 # ở đường này 502 = hỏng, "sign a higher nonce". Chữ ký cũ gửi lại được nhận 5 lần (24-25/12), hỏng cả 5. Nên: hỏi lại ở lượt sau, cách
 # ít nhất RENEW_AFTER giây; vẫn 502 thì bỏ nonce cũ, đợt kế ký nonce mới. Ví phải đọc được và chưa có tiền về; không đọc được thì đợi tới UNCLEAR_MAX.
 RENEW_AFTER = 60
+# GỬI ĐỒNG BỘ (FLOP_FAUCET_SYNC=on, 26/12): không kèm "async", faucet giữ kết nối tới khi có kết quả nên không qua làn biên
+# nhận. Lý do thử: 24-26/12 đơn async được nhận 23 lần chỉ 3 lần có tiền, trong khi faucet vẫn trả ~200 ví mỗi 2 phút.
+# Hết giờ chờ / mất phản hồi = chưa rõ -> gửi lại CÙNG nonce (llms.txt). 502 không kèm lý do -> dừng đợt, lượt sau đọc ví:
+# chưa có tiền thì ký nonce mới (cùng luật RENEW_AFTER với làn async).
+SYNC_POST_TIMEOUT = 100
 ASYNC_POLL_MIN = 60                # hẹn lượt hỏi kế tiếp tối thiểu (agent chạy ~5 phút một lượt)
 _TRANSFERS = {"transfer", "transferkeepalive", "transferallowdeath"}
 _BATCHES = {"batch", "batchall", "forcebatch"}
@@ -101,6 +106,11 @@ _PLANCK = 10 ** 18
 
 def enabled() -> bool:
     return os.environ.get("FLOP_FAUCET_AGENT_CLAIM", "").strip().lower() in ("1", "true", "on", "yes")
+
+
+def sync_claims() -> bool:
+    """Làn GitHub gửi đơn đồng bộ (không kèm "async")? Mặc định tắt."""
+    return os.environ.get("FLOP_FAUCET_SYNC", "").strip().lower() in ("1", "true", "on", "yes")
 
 
 def busy_tries() -> int:
@@ -447,6 +457,11 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
                 return done("claimed-onchain", retry=REFILL_RETRY,
                             alert=(f"✅ Faucet testnet: phản hồi lỗi nhưng {g['amount']:g} FLOP đã vào ví "
                                    f"{address[:8]}…{address[-4:]} (tx {g['tx'][:18]}…) — ghi nhận."))
+        s502 = rec.get("sync_502")
+        if (isinstance(s502, list) and len(s502) == 2 and s502[0] == pend and wallet_read and not rec.get("receipt")
+                and now_i - s502[1] >= RENEW_AFTER):
+            log("[claim] đơn đồng bộ gặp 502, ví chưa có tiền — ký nonce mới")
+            rec["nonce"] = None
         if born is not None and now_i - born > NONCE_MAX_AGE:
             rec["nonce"] = None                        # quá lâu không có kết quả cuối: nonce mới (faucet chặn trả 2 lần)
             rec.pop("receipt", None)
@@ -489,7 +504,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
                                 f"(tx {tx[:18]}…). Agent sẽ mở kênh khi phí mạng thấp."),
                     retry=REFILL_RETRY)
 
-    use_async = chain.get("asyncClaims") is True and http_get_receipt is not None
+    use_async = chain.get("asyncClaims") is True and http_get_receipt is not None and not sync_claims()
     status_url = f"{base}{path.rstrip('/')}/status"
     if rec.get("receipt") and rec.get("nonce") and http_get_receipt is not None:
         try:
@@ -605,6 +620,9 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         if st == 200 and body.get("success") is True:
             rec["variant"] = "wrapped" if wrapped else "raw"
             return granted(body.get("amount"), body.get("txHash"), body.get("tier"), "claimed")
+        if st == 502 and not reason and not use_async and sync_claims():
+            rec["sync_502"] = [nonce, int(t_now())]
+            return done("sync-502", retry=int(t_now()) - now_i + RENEW_AFTER)
         if st == 202:
             # Làn async: faucet đã giữ chỗ cho nonce này. Có biên nhận -> lượt sau hỏi trạng thái; không có -> lượt
             # sau gửi lại CÙNG nonce (faucet không trả hai lần).

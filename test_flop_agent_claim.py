@@ -875,3 +875,69 @@ def test_the_agent_passes_its_paid_channels_to_the_spend_check(monkeypatch):
     monkeypatch.setattr("flop_gateway.wallet_key", lambda k: KEY)
     ac.testnet_claim_step({}, KEY)
     assert seen["spend_fn"] is ac._claim_paid_since
+
+
+# --- gửi đồng bộ (FLOP_FAUCET_SYNC, 26/12) -------------------------------------------------------------------------
+
+
+def _sync(monkeypatch, responses, rec=None, now=NOW, grants=None, sent=None):
+    monkeypatch.setenv("FLOP_FAUCET_SYNC", "on")
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "5")
+    sent = [] if sent is None else sent
+    out = fac.run_step(rec or {}, KEY, ADDR, now, _get(ACHAIN), _post(responses, sent), http_get_receipt=_rcpt([], []),
+                       grants_fn=grants, sleep=lambda s: None, log=lambda m: None)
+    return out, sent
+
+
+def test_sync_claim_omits_async_and_takes_the_direct_answer(monkeypatch):
+    busy = (503, {"reason": "faucet_busy", "queue": "busy"}, None)
+    ok = (200, {"success": True, "txHash": "0xabc", "amount": 10}, None)
+    (rec, out, alert), sent = _sync(monkeypatch, [busy, ok])
+    assert out == "claimed" and rec["claims"][-1]["tx"] == "0xabc" and "10 FLOP" in alert
+    assert len(sent) == 2 and all("async" not in b for _, b in sent) and sent[0][1]["nonce"] == sent[1][1]["nonce"]
+
+
+def test_sync_502_without_reason_stops_then_signs_a_new_nonce_only_when_wallet_is_unpaid(monkeypatch):
+    bad = (502, None, None)
+    (rec, out, _), sent = _sync(monkeypatch, [bad])
+    old = rec["nonce"]
+    assert out == "sync-502" and len(sent) == 1 and old == sent[0][1]["nonce"]
+    assert rec["next_ts"] == int(NOW) + fac.RENEW_AFTER
+
+    def unread(addr):
+        raise RuntimeError("explorer")
+    (r1, _, _), s1 = _sync(monkeypatch, [bad], rec=rec, now=NOW + 300, grants=unread)
+    assert s1[0][1]["nonce"] == old and r1["nonce"] == old                       # không đọc được ví: giữ nonce
+    (r2, _, _), s2 = _sync(monkeypatch, [bad], rec=rec, now=NOW + 300, grants=lambda a: [])
+    assert int(s2[0][1]["nonce"]) > int(old) and r2["sync_502"][0] == s2[0][1]["nonce"]
+
+
+def test_sync_timeout_repeats_the_same_nonce(monkeypatch):
+    monkeypatch.setenv("FLOP_FAUCET_SYNC", "on")
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "5")
+    seen = []
+
+    def post(url, body):
+        seen.append(body["nonce"])
+        if len(seen) == 1:
+            raise TimeoutError("read")
+        return 200, {"success": True, "txHash": "0xabc", "amount": 10}, {}
+    _, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(ACHAIN), post, http_get_receipt=_rcpt([], []),
+                             sleep=lambda s: None, log=lambda m: None)
+    assert out == "claimed" and seen[0] == seen[1]
+
+
+def test_sync_is_off_by_default_and_only_it_extends_the_post_timeout(monkeypatch):
+    import agent_cron
+    got = []
+
+    class R:
+        content, status_code, headers = b"", 200, {}
+    monkeypatch.setattr(agent_cron.requests, "post", lambda *a, **k: got.append(k["timeout"]) or R())
+    monkeypatch.delenv("FLOP_FAUCET_SYNC", raising=False)
+    assert fac.sync_claims() is False
+    agent_cron._claim_http_post("u", {"nonce": "1"})
+    monkeypatch.setenv("FLOP_FAUCET_SYNC", "on")
+    agent_cron._claim_http_post("u", {"nonce": "1"})
+    agent_cron._claim_http_post("u", {"nonce": "1", "async": True})
+    assert got == [30, fac.SYNC_POST_TIMEOUT, 30]
