@@ -932,6 +932,34 @@ def test_sync_502_without_reason_stops_then_signs_a_new_nonce_only_when_wallet_i
     assert int(s2[0][1]["nonce"]) > int(old) and r2["sync_502"][0] == s2[0][1]["nonce"]
 
 
+def test_sync_timeout_then_edge_busy_signs_a_new_nonce_next_burst_when_the_wallet_is_unpaid(monkeypatch):
+    # 26/12: nonce hết giờ chờ bị giữ 3 giờ, làn kia dùng nonce cao hơn -> lúc lọt cửa nhận 409.
+    monkeypatch.setenv("FLOP_FAUCET_SYNC", "on")
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "2")
+    edge = (503, {"reason": "faucet_busy", "queue": "busy"}, {"Retry-After": "20"})
+
+    def go(rec, now, answers, grants):
+        seen, it = [], iter(answers)
+
+        def post(url, body):
+            seen.append(body["nonce"])
+            a = next(it)
+            if a is None:
+                raise TimeoutError("read")
+            return a
+        return fac.run_step(dict(rec), KEY, ADDR, now, _get(ACHAIN), post, http_get_receipt=_rcpt([], []),
+                            sleep=lambda s: None, grants_fn=grants)[0], seen
+
+    def unread(addr):
+        raise RuntimeError("explorer")
+    rec, s0 = go({}, NOW, [None, edge], lambda a: [])
+    assert s0[0] == s0[1] == rec["nonce"]
+    ok = (200, {"success": True, "txHash": "0xabc", "amount": 10}, {})
+    for now, grants, fresh in ((NOW + 1200, lambda a: [], True), (NOW + 1200, unread, False), (NOW + 120, lambda a: [], False)):
+        _, s1 = go({**rec, "next_ts": 0}, now, [ok], grants)
+        assert (int(s1[0]) > int(s0[0])) is fresh and (s1[0] == s0[0]) is not fresh
+
+
 def test_sync_timeout_repeats_the_same_nonce(monkeypatch):
     monkeypatch.setenv("FLOP_FAUCET_SYNC", "on")
     monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "5")

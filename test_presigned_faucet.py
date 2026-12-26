@@ -889,6 +889,20 @@ def test_home_sync_502_changes_signature_only_when_the_wallet_is_readable_and_un
     assert int(s3[0]["nonce"]) > int(old) and old in st["used"] and "sync_502" not in st
 
 
+def test_home_sync_timeout_then_edge_busy_moves_on_next_burst_when_the_wallet_is_unpaid():
+    now, st, s1 = DAY0 + 20 * 3600 + 5 * 60, {}, []
+    edge = (503, {"reason": "faucet_busy", "queue": "busy"})
+    sp.run(_doc(), st, now, get=_get_async, txs_fn=lambda a: [], sleep=lambda s: None, log=lambda m: None, sync=True,
+           post=_timeout_then([type("ReadTimeout", (Exception,), {})()] + [edge] * sp.TRIES, s1))
+    old = s1[0]["nonce"]
+    assert st["pending"] == old and {b["nonce"] for b in s1} == {old}
+    ok = (200, {"success": True, "txHash": "0x9"})
+    for txs, fresh in ((lambda a: [], True), (lambda a: None, False)):          # không đọc được ví: giữ chữ ký cũ
+        s2, st2 = [], {**json.loads(json.dumps(st)), "next_ts": 0}
+        sp.run(_doc(), st2, now + 3600, get=_get_async, post=_post([ok], s2), txs_fn=txs, sleep=lambda s: None, sync=True)
+        assert (int(s2[0]["nonce"]) > int(old)) is fresh and (s2[0]["nonce"] == old) is not fresh
+
+
 def test_home_sync_is_on_unless_switched_off_and_waits_long_enough(monkeypatch):
     monkeypatch.delenv("FLOP_FAUCET_SYNC", raising=False)
     assert sp.home_sync() is True

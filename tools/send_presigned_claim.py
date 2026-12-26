@@ -327,17 +327,17 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
                 state.pop("receipt", None)
             last = max(last, got)
             state["last_ok_ts"] = last
+    lead = LEAD_SEC if window is not None else 0
     s502 = state.get("sync_502")
     if (isinstance(s502, list) and len(s502) == 2 and txs is not None and not state.get("receipt")
             and state.get("pending") == s502[0] and now - s502[1] >= RENEW_AFTER
-            and pick(doc, {**state, "pending": None, "used": [*(state.get("used") or []), s502[0]]}, now) is not None):
+            and pick(doc, {**state, "pending": None, "used": [*(state.get("used") or []), s502[0]]}, now, lead) is not None):
         state.setdefault("used", []).append(s502[0])          # ví đọc được mà chưa có tiền: chữ ký đó hỏng, dùng cái mới hơn
         for k in ("pending", "busy_nonce", "sync_502"):
             state.pop(k, None)
-        log("đơn đồng bộ gặp 502, ví chưa có tiền — dùng chữ ký mới hơn")
+        log("đơn đồng bộ gặp 502 / hết giờ chờ, ví chưa có tiền — dùng chữ ký mới hơn")
     # Nonce dở mới chỉ bị báo đầy ở cổng (chưa tới faucet): đổi sang chữ ký mới nhất. Giữ mãi thì làn kia lọt cửa với nonce
     # cao hơn là nó thành vô dụng: 26/12 giữ nonce 14:24 tới 16:29, lần duy nhất lọt cửa nhận 409 nonce_reused.
-    lead = LEAD_SEC if window is not None else 0
     old = state.get("pending")
     if old and old == state.get("busy_nonce") and old != state.get("maybe_in") and not state.get("receipt") \
             and pick(doc, {**state, "pending": None, "used": [*(state.get("used") or []), old]}, now, lead) is not None:
@@ -463,6 +463,8 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             st, body, hdr = post(f"{base}{path}", req)
         except Exception as e:
             st, body, hdr = 0, {"reason": type(e).__name__}, {}
+            if sync:                                      # có thể đã tới faucet: xem ví rồi đợt sau mới đổi chữ ký
+                state["sync_502"] = [c["nonce"], int(t_now()) + fac.TIMEOUT_RENEW - RENEW_AFTER]
         edge = not isinstance(body, dict)               # không phải JSON của faucet (trang lỗi của Cloudflare)
         body = body if isinstance(body, dict) else {}
         reason = str(body.get("reason") or "")[:60]
