@@ -3791,7 +3791,10 @@ def _claim_http_get_receipt(url, receipt):
 
 
 def _claim_http_post(url, body):
-    r = requests.post(url, json=body, headers={"User-Agent": UA, "Content-Type": "application/json"}, timeout=30)
+    import flop_agent_claim as fac
+    # Đơn đồng bộ: faucet giữ kết nối tới khi chuyển tiền xong, cần chờ lâu hơn.
+    wait = 30 if body.get("async") or not fac.sync_claims() else fac.SYNC_POST_TIMEOUT
+    r = requests.post(url, json=body, headers={"User-Agent": UA, "Content-Type": "application/json"}, timeout=wait)
     try:
         data = r.json() if r.content else None
     except ValueError:

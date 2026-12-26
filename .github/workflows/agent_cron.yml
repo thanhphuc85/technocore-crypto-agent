@@ -601,6 +601,8 @@ jobs:
           # Faucet bận: số lần gửi trong một lượt (trống = 1; 20 = giống máy nhà: chờ đúng số giây faucet hẹn, mỗi 20 phút một đợt).
           FLOP_FAUCET_BUSY_TRIES: ${{ vars.FLOP_FAUCET_BUSY_TRIES }}
           FLOP_FAUCET_CLAIM_WINDOW: ${{ vars.FLOP_FAUCET_CLAIM_WINDOW }}
+          # on = làn GitHub gửi đơn đồng bộ, không qua làn biên nhận async (trống = async như cũ).
+          FLOP_FAUCET_SYNC: ${{ vars.FLOP_FAUCET_SYNC }}
           # Nội dung AI tuỳ chọn (mặc định TẮT). Trước đây code đọc các biến này nhưng workflow
           # KHÔNG map -> đặt Repo Variable không có tác dụng gì.
           FLOP_DIGEST_ENABLED: ${{ vars.FLOP_DIGEST_ENABLED }}
