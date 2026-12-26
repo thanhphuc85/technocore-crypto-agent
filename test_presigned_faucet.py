@@ -122,7 +122,7 @@ def test_unknown_5xx_retries_every_20s_bounded_then_keeps_the_same_nonce():
     assert sent2[0]["nonce"] == sent[0]["nonce"]
 
 
-def test_busy_faucet_retries_every_20s_bounded_then_keeps_the_same_nonce():
+def test_busy_faucet_retries_every_20s_bounded_then_takes_the_newest_signature():
     sent, naps, st = [], [], {}
     now = DAY0 + 20 * 3600
     out = sp.run(_doc(), st, now, get=_get, post=_post([(503, {"reason": "faucet_busy", "queue": "busy"})] * sp.TRIES, sent),
@@ -130,10 +130,10 @@ def test_busy_faucet_retries_every_20s_bounded_then_keeps_the_same_nonce():
     assert out == "busy-retry-later" and len(sent) == sp.TRIES and naps == [sp.PAUSE_SEC] * (sp.TRIES - 1)
     assert len({b["nonce"] for b in sent}) == 1 and st["pending"] == sent[0]["nonce"]
     assert st["next_ts"] == now + sp.BUSY_WAIT
-    sent2 = []                                                  # đợt sau: CÙNG nonce dù đã có khung mới hơn
+    sent2 = []                                                  # chưa lần nào tới faucet: đợt sau dùng khung mới nhất
     out2 = sp.run(_doc(), st, now + 3700, get=_get, post=_post([(200, {"success": True, "txHash": "0x1"})], sent2),
                   txs_fn=lambda a: [])
-    assert out2.startswith("claimed") and sent2[0]["nonce"] == sent[0]["nonce"] and "busy_nonce" not in st
+    assert out2.startswith("claimed") and int(sent2[0]["nonce"]) > int(sent[0]["nonce"]) and "busy_nonce" not in st
 
 
 def test_busy_past_the_edge_takes_a_newer_signature_but_edge_busy_keeps_it():
@@ -477,6 +477,28 @@ def test_home_burst_stops_at_window_end_then_next_window():
     assert 1 < n < sp.TRIES
     assert out == "busy-retry-later" and len(sent) == n and st["pending"] == sent[0]["nonce"]
     assert st["next_ts"] == DAY0 + 20 * 3600 + 20 * 60 + 240
+
+
+def test_home_burst_takes_the_slot_about_to_open_but_keeps_a_nonce_that_may_have_reached_the_faucet():
+    w, edge = fac.claim_window("4-14"), (503, {"reason": "faucet_busy", "queue": "busy"})
+    slot = DAY0 + 20 * 3600 + 5 * 60
+    old = str((DAY0 + 19 * 3600 + 5 * 60) * 1000)
+    ok = (200, {"success": True, "txHash": "0x1"})
+    for reached, want in ((False, str(slot * 1000)), (True, old)):   # chỉ bị đầy ở cổng -> mới; từng hết giờ chờ -> giữ
+        sent, st = [], {"pending": old, "busy_nonce": old, **({"maybe_in": old} if reached else {})}
+        out = sp.run(_doc(), st, slot - 30, get=_get, post=_post([ok], sent), txs_fn=lambda a: [], window=w)
+        assert out.startswith("claimed") and sent[0]["nonce"] == want
+    # hết giờ chờ trong đợt rồi mới báo đầy: được đánh dấu để đợt sau giữ nguyên
+    sent, st, n = [], {}, [0]
+
+    def post(url, body):
+        sent.append(body)
+        n[0] += 1
+        if n[0] == 1:
+            raise TimeoutError("x")
+        return edge[0], edge[1], {}
+    sp.run(_doc(), st, slot + 5, get=_get, post=post, txs_fn=lambda a: [], sleep=lambda s: None, log=lambda m: None, window=w)
+    assert st["pending"] == st["busy_nonce"] == st["maybe_in"] == sent[0]["nonce"]
 
 
 def test_home_nonce_reused_moves_to_next_signature_above_floor_not_6h():
