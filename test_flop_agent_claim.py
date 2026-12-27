@@ -989,3 +989,50 @@ def test_sync_is_off_by_default_and_only_it_extends_the_post_timeout(monkeypatch
     agent_cron._claim_http_post("u", {"nonce": "1"})
     agent_cron._claim_http_post("u", {"nonce": "1", "async": True})
     assert got == [30, fac.SYNC_POST_TIMEOUT, 30]
+
+
+# --- giữ đơn qua 502 (FLOP_FAUCET_KEEP_CLAIM, 27/12) -------------------------------------------------------------------
+
+def test_keep_claim_resends_the_same_nonce_through_502_then_gives_up_after_half_an_hour(monkeypatch):
+    monkeypatch.setenv("FLOP_FAUCET_KEEP_CLAIM", "on")
+    nonce, sent, logs = str(int(NOW * 1000) - 60000), [], []
+    edge = (503, {"reason": "faucet_busy", "queue": "busy"}, {"Retry-After": "28"})
+    rec, t = {"nonce": nonce, "receipt": "r", "last_nonce": nonce, "maybe_in": nonce}, NOW
+    while t < NOW + fac.HOLD_502_SEC:
+        rec, out, _ = _poll_once({**rec, "next_ts": 0}, (502, None, None), now=t, sent=sent, post=[edge], logs=logs, grants_fn=lambda a: [])
+        assert out.startswith("busy-edge-keep-nonce") and rec["nonce"] == nonce and rec["receipt"] == "r"
+        assert rec["next_ts"] <= t + 120                                          # hỏi lại ngay lượt sau, không đợi đợt kế
+        t += 300
+    assert len(sent) == 6 and {b["nonce"] for _, b in sent} == {nonce}
+    acc = (202, {"status": "pending", "receipt": "new"}, None)
+    rec, out, _ = _poll_once({**rec, "next_ts": 0}, (502, None, None), now=t, sent=sent, post=[acc], logs=logs, grants_fn=lambda a: [])
+    assert out == "async-accepted" and int(sent[-1][1]["nonce"]) > int(nonce) and rec["receipt"] == "new" and "bare502" not in rec
+    assert any("bỏ đơn cũ" in m for m in logs)
+
+
+def test_keep_claim_keeps_waiting_while_the_wallet_cannot_be_read_and_outside_its_window(monkeypatch):
+    monkeypatch.setenv("FLOP_FAUCET_KEEP_CLAIM", "on")
+    nonce = str(int(NOW * 1000) - 60000)
+    old = {"nonce": nonce, "receipt": "r", "bare502": [int(NOW) - 9000, 50]}
+    edge, sent = (503, {"reason": "faucet_busy", "queue": "busy"}, None), []
+    rec, out, _ = _poll_once(dict(old), (502, None, None), sent=sent, post=[edge], grants_fn=lambda a: None)
+    assert rec["nonce"] == nonce and rec["receipt"] == "r" and len(sent) == 1
+    w = fac.claim_window("11-1")
+    t0 = 1_797_984_000 + 3 * 60                                                 # phút 3: khung của máy nhà
+    rec, out, _ = _poll_once({"nonce": str((t0 - 60) * 1000), "receipt": "r"}, (502, None, None), now=t0, grants_fn=lambda a: [], window=w)
+    assert out == "window-wait" and rec["receipt"] == "r" and rec["next_ts"] == t0 + 300
+
+
+def test_keep_claim_final_answers_drop_the_receipt_with_the_nonce(monkeypatch):
+    monkeypatch.setenv("FLOP_FAUCET_KEEP_CLAIM", "on")
+    nonce = str(int(NOW * 1000) - 60000)
+    for ans in ((409, {"reason": "nonce_reused", "error": "greater than 5"}, None), (403, {"reason": "agent_spend_missing"}, None)):
+        rec, _, _ = _poll_once({"nonce": nonce, "receipt": "r"}, (502, None, None), post=[ans], grants_fn=lambda a: [])
+        assert rec["nonce"] is None and "receipt" not in rec and "bare502" not in rec
+    rec, out, _ = _poll_once({"nonce": nonce, "receipt": "r"}, (502, None, None), post=[(429, None, None)], grants_fn=lambda a: [])
+    assert out == "rate-limited-keep-claim:429" and rec["nonce"] == nonce and rec["receipt"] == "r"
+
+
+def test_keep_claim_is_off_by_default(monkeypatch):
+    monkeypatch.delenv("FLOP_FAUCET_KEEP_CLAIM", raising=False)
+    assert fac.keep_claim() is False

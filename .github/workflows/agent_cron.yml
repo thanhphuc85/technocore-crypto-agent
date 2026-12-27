@@ -603,6 +603,8 @@ jobs:
           FLOP_FAUCET_CLAIM_WINDOW: ${{ vars.FLOP_FAUCET_CLAIM_WINDOW }}
           # on = làn GitHub gửi đơn đồng bộ, không qua làn biên nhận async (trống = async như cũ).
           FLOP_FAUCET_SYNC: ${{ vars.FLOP_FAUCET_SYNC }}
+          # on = giữ đơn đã được nhận qua lỗi 502, gửi lại đúng đơn đó; bỏ sau 30 phút (trống = ký đơn mới sau 502).
+          FLOP_FAUCET_KEEP_CLAIM: ${{ vars.FLOP_FAUCET_KEEP_CLAIM }}
           # Nội dung AI tuỳ chọn (mặc định TẮT). Trước đây code đọc các biến này nhưng workflow
           # KHÔNG map -> đặt Repo Variable không có tác dụng gì.
           FLOP_DIGEST_ENABLED: ${{ vars.FLOP_DIGEST_ENABLED }}

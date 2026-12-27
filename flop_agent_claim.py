@@ -93,6 +93,11 @@ UNCLEAR_MAX = 900
 # ở đường này 502 = hỏng, "sign a higher nonce". Chữ ký cũ gửi lại được nhận 5 lần (24-25/12), hỏng cả 5. Nên: hỏi lại ở lượt sau, cách
 # ít nhất RENEW_AFTER giây; vẫn 502 thì bỏ nonce cũ, đợt kế ký nonce mới. Ví phải đọc được và chưa có tiền về; không đọc được thì đợi tới UNCLEAR_MAX.
 RENEW_AFTER = 60
+# GIỮ ĐƠN QUA 502 (FLOP_FAUCET_KEEP_CLAIM=on; chủ ví 27/12: làm theo cách của github.com/kriptolia/flop-agent): 502 trống chưa phải là
+# hỏng. Giữ biên nhận, vừa hỏi biên nhận vừa gửi lại ĐÚNG đơn cũ; chỉ bỏ đơn, ký nonce mới khi đã 502 suốt HOLD_502_SEC và ít nhất
+# HOLD_502_READS lần mà không lần nào faucet nói "đang chờ" / "đã trả". network#4422 (27/12): 7/8 đơn từng gặp 502 vẫn có tiền.
+HOLD_502_SEC = 1800
+HOLD_502_READS = 5
 # Đơn đồng bộ hết giờ chờ (faucet giữ kết nối rồi không trả lời): giữ nonce trong đợt; sau ngần này giây mà ví đọc được vẫn
 # chưa có tiền thì ký nonce mới. Giữ mãi thì làn kia lọt cửa với nonce cao hơn là nó vô dụng (26/12: giữ 3 giờ, nhận 409).
 TIMEOUT_RENEW = 300
@@ -114,6 +119,19 @@ def enabled() -> bool:
 def sync_claims() -> bool:
     """Làn GitHub gửi đơn đồng bộ (không kèm "async")? Mặc định tắt."""
     return os.environ.get("FLOP_FAUCET_SYNC", "").strip().lower() in ("1", "true", "on", "yes")
+
+
+def keep_claim() -> bool:
+    return os.environ.get("FLOP_FAUCET_KEEP_CLAIM", "").strip().lower() in ("1", "true", "on", "yes")
+
+
+def bare_502(rec: dict, now: float) -> bool:
+    """Đếm một lần hỏi biên nhận gặp 502 không kèm lý do. True = đã đủ lâu và đủ nhiều: coi như faucet bỏ đơn này."""
+    old = rec.get("bare502")
+    ok = isinstance(old, list) and len(old) == 2 and all(isinstance(x, (int, float)) for x in old) and old[0] <= now
+    first, reads = (old[0], old[1] + 1) if ok else (int(now), 1)
+    rec["bare502"] = [first, reads]
+    return now - first >= HOLD_502_SEC and reads >= HOLD_502_READS
 
 
 def busy_tries() -> int:
@@ -423,6 +441,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
     if now_i < int(rec.get("next_ts") or 0):
         return rec, "wait", None
     base = base_url()
+    keep = keep_claim()
 
     def done(outcome, alert=None, retry=None):
         if retry is not None:
@@ -454,6 +473,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
                 g = hit[0]
                 rec["nonce"] = None
                 rec.pop("receipt", None)
+                rec.pop("bare502", None)
                 rec["last_ok_ts"] = g["ts"]
                 rec.setdefault("claims", []).append({"ts": g["ts"], "amount": g["amount"], "tx": g["tx"],
                                                      "tier": "onchain"})
@@ -465,9 +485,10 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
                 and now_i - s502[1] >= RENEW_AFTER):
             log("[claim] đơn đồng bộ gặp 502 / hết giờ chờ, ví chưa có tiền — ký nonce mới")
             rec["nonce"] = None
-        if born is not None and now_i - born > NONCE_MAX_AGE:
+        if born is not None and now_i - born > (DAY if keep and rec.get("receipt") else NONCE_MAX_AGE):
             rec["nonce"] = None                        # quá lâu không có kết quả cuối: nonce mới (faucet chặn trả 2 lần)
             rec.pop("receipt", None)
+            rec.pop("bare502", None)
     if spend_fn is not None and not rec.get("nonce"):  # nonce còn giữ = yêu cầu dở dang: hỏi / gửi lại như cũ
         short = spend_short(rec, address, now, grants_fn, spend_fn)
         if short is not None:
@@ -498,6 +519,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         tx = str(tx or "")[:80]
         rec["nonce"] = None
         rec.pop("receipt", None)
+        rec.pop("bare502", None)
         rec.pop("queued", None)
         rec["last_ok_ts"] = now_i
         rec.setdefault("claims", []).append({"ts": now_i, "amount": amt if amt is not None and amt <= MAX_AMOUNT
@@ -525,15 +547,28 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         if failed:
             rec["nonce"] = None
             rec.pop("receipt", None)
+            rec.pop("bare502", None)
             rec.pop("unclear_ts", None)
             log(f"[claim] faucet báo chuyển tiền hỏng ({st}): {note}")
             return done(f"refused:{st}:{failed}", retry=REFUSE_WAIT_BY_REASON[failed])
         if st == 202 or (st == 200 and status == "pending"):
             rec.pop("unclear_ts", None)
+            rec.pop("bare502", None)
             return done(f"async-pending:{status or st}", retry=max(ASYNC_POLL_MIN, wait or 0))
         if st in (401, 403, 404, 410):
             rec.pop("receipt", None)               # biên nhận hết hiệu lực -> gửi lại CÙNG nonce bên dưới
             rec.pop("unclear_ts", None)
+            rec.pop("bare502", None)
+        elif keep and st == 502 and not status and wallet_read and bare_502(rec, now):
+            first, reads = rec.pop("bare502")
+            rec["nonce"] = None
+            rec.pop("receipt", None)
+            log(f"[claim] biên nhận 502 suốt {int(now - first) // 60} phút ({reads} lần), ví chưa có tiền — bỏ đơn cũ, ký nonce mới")
+            short = spend_short(rec, address, now, grants_fn, spend_fn) if spend_fn is not None else None
+            if short is not None:
+                return done(f"wait-spend:{short:.3f}", retry=SPEND_RETRY)
+        elif keep:
+            log(f"[claim] hỏi biên nhận chưa rõ ({st}: {note}) — giữ biên nhận, gửi lại đúng đơn cũ")
         elif st == 502 and not status:
             first = _num(rec.get("unclear_ts"))
             waited = now - first if first is not None and first <= now else 0
@@ -565,8 +600,9 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         return clock() if clock is not None else now + napped[0]
 
     if window is not None and not in_window(t_now(), window):
-        # Ngoài khung của làn này (làn kia đang xin): không gửi, hẹn đầu khung kế tiếp.
-        return done("window-wait", retry=max(60, next_window_start(t_now(), window) - now_i))
+        # Ngoài khung của làn này (làn kia đang xin): không gửi, hẹn đầu khung kế tiếp (đang giữ biên nhận thì vẫn hỏi đều).
+        wait_s = max(60, next_window_start(t_now(), window) - now_i)
+        return done("window-wait", retry=min(wait_s, 300) if keep and rec.get("receipt") else wait_s)
 
     def nap(sec):
         sleep(sec)
@@ -592,6 +628,8 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
     def busy_retry(wait, single):
         # Có khung: đợt kế ở đầu khung kế tiếp (20 phút một đợt). Không khung, hết đợt (tries > 1): nghỉ
         # BUSY_BURST_WAIT tính từ đầu đợt (giống máy nhà); một lần/lượt: như cũ.
+        if keep and rec.get("receipt"):
+            return napped[0] + max(ASYNC_POLL_MIN, wait or 0)      # đang giữ biên nhận: lượt sau hỏi lại
         if window is not None:
             return max(next_window_start(t_now(), window) - now_i, napped[0] + (wait or 0))
         return max(BUSY_BURST_WAIT, napped[0] + (wait or 0)) if tries > 1 else single
@@ -645,6 +683,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
             if isinstance(receipt, str) and receipt:
                 rec["receipt"] = receipt
                 rec.pop("unclear_ts", None)
+                rec.pop("bare502", None)
                 return done("async-accepted", retry=max(ASYNC_POLL_MIN, wait or 0))
             return done("async-accepted-no-receipt", retry=300)
         if st == 401 and reason == "claim_signature_invalid":
@@ -669,7 +708,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
                 rec["edge_nonce"] = nonce                       # chưa lần nào tới faucet: đợt sau ký nonce mới
             return done(f"busy-edge-keep-nonce:{st}",
                         retry=busy_retry(wait, max(60, wait) if wait is not None else BUSY_RETRY))
-        if reason == "faucet_busy" and rec.get("queued") != nonce:
+        if reason == "faucet_busy" and rec.get("queued") != nonce and not (keep and rec.get("receipt")):
             # Kết quả cuối, không trả gì (nonce có thể đã bị ghi hỏng): nonce mới (lần gửi sau / lượt sau).
             rec["nonce"] = None
             if again(st, "faucet_busy", wait):
@@ -686,7 +725,11 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
                         retry=busy_retry(wait, max(60, wait) if wait is not None
                                          else (300 if reason else NETWORK_RETRY)))
         # 4xx khác / 429: kết quả cuối -> nonce mới lần sau; chờ đúng giờ faucet hẹn, không có thì ≥ 6 giờ.
+        if keep and st == 429 and rec.get("receipt"):
+            return done("rate-limited-keep-claim:429", retry=napped[0] + max(300, wait or 0))   # đơn đang giữ còn nguyên
         rec["nonce"] = None
+        rec.pop("receipt", None)
+        rec.pop("bare502", None)
         if st in (409, 429) and rec.get("queued") == nonce:
             # Faucet đã NHẬN nonce này (grant_pending) rồi chặn gửi lại: coi là ĐÃ NHẬN, xin lại sau 24 giờ. Testnet
             # 30/11 07:04Z: grant_pending rồi 429 -> 10 FLOP về ví 07:05Z; trước đây coi là bị từ chối, xin lại mỗi giờ.
