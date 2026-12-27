@@ -360,8 +360,8 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             last = max(last, got)
             state["last_ok_ts"] = last
     lead = LEAD_SEC if window is not None else 0
-    if keep and state.get("pending") and txs is not None and 0 < _nonce_int(state["pending"]) // 1000 < now - fac.DAY:
-        state.setdefault("used", []).append(state["pending"])      # giữ cả ngày mà ví vẫn chưa có tiền: thôi
+    if keep and state.get("pending") and txs is not None and 0 < _nonce_int(state["pending"]) // 1000 < now - fac.NONCE_MAX_AGE:
+        state.setdefault("used", []).append(state["pending"])      # giữ 6 giờ (faucet cứ nói "đang chờ") mà ví vẫn chưa có tiền: thôi
         _forget(state)
     s502 = state.get("sync_502")
     if (isinstance(s502, list) and len(s502) == 2 and txs is not None and not state.get("receipt")

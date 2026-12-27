@@ -1016,3 +1016,14 @@ def test_home_holding_a_claim_other_answers():
     w = _Keep(lambda t, n: TAKEN if n == 1 else (429, {"reason": "ip_cooldown"}), lambda t, n: (502, None))
     assert w.run() == "rate-limited-keep-claim:429" and w.st["receipt"] and w.st["pending"] == w.sent[0][1]
     assert w.st["next_ts"] >= w.t + sp.EDGE_LIMIT_WAIT - 1
+
+
+def test_home_gives_up_a_claim_that_stays_pending_for_six_hours():
+    w = _Keep(lambda t, n: TAKEN, lambda t, n: (202, {"status": "pending"}))
+    while w.t < W0 + 8 * 3600:
+        w.run()
+        w.t = max(w.t + 1, float(w.st.get("next_ts") or 0))
+    first = w.sent[0][1]
+    last, newer = max(t for t, n, _ in w.sent if n == first), min(t for t, n, _ in w.sent if n != first)
+    born = int(first) // 1000 - W0
+    assert last <= born + fac.NONCE_MAX_AGE < newer + 1 and newer < born + fac.NONCE_MAX_AGE + 900

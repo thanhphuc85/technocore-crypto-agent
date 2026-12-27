@@ -485,7 +485,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
                 and now_i - s502[1] >= RENEW_AFTER):
             log("[claim] đơn đồng bộ gặp 502 / hết giờ chờ, ví chưa có tiền — ký nonce mới")
             rec["nonce"] = None
-        if born is not None and now_i - born > (DAY if keep and rec.get("receipt") else NONCE_MAX_AGE):
+        if born is not None and now_i - born > NONCE_MAX_AGE:
             rec["nonce"] = None                        # quá lâu không có kết quả cuối: nonce mới (faucet chặn trả 2 lần)
             rec.pop("receipt", None)
             rec.pop("bare502", None)
