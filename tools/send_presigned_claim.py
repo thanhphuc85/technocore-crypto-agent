@@ -312,8 +312,9 @@ def _max_nonce(nonces) -> int:
 LEAD_SEC = 240      # đợt máy nhà mở ở phút 1, khung chữ ký ở phút 4: lấy luôn khung sắp tới, để nonce cao hơn làn Actions
 
 
-def pick(doc: dict, state: dict, now: float, lead: float = 0):
-    """Chữ ký sẽ gửi: nonce đang dở nếu có; không thì khung đã tới giờ (không quá STALE_SLOT_SEC) mới nhất chưa dùng."""
+def pick(doc: dict, state: dict, now: float, lead: float = 0, shared: bool = False):
+    """Chữ ký sẽ gửi: nonce đang dở nếu có; không thì khung đã tới giờ (không quá STALE_SLOT_SEC) mới nhất chưa dùng.
+    `shared`: ưu tiên số thứ tự dùng chung với làn Actions (fac.shared_nonce)."""
     claims = [c for c in doc.get("claims") or [] if isinstance(c, dict)]
     pend = state.get("pending")
     if pend:
@@ -323,7 +324,11 @@ def pick(doc: dict, state: dict, now: float, lead: float = 0):
     used = set(state.get("used") or [])
     floor = max(_max_nonce(used), _nonce_int(state.get("nonce_floor")))   # faucet: nonce mới phải CAO HƠN mốc
     due = [c for c in claims if c.get("nonce") not in used and _nonce_int(c.get("nonce")) > floor
-           and now - STALE_SLOT_SEC <= int(c.get("not_before") or 0) <= now + lead]
+           and now - max(STALE_SLOT_SEC, fac.SHARED_BLOCK if shared else 0) <= int(c.get("not_before") or 0) <= now + lead]
+    want = fac.shared_nonce(now, state.get("last_ok_ts"), floor) if shared else None
+    for c in due if want else ():
+        if str(c["nonce"]) == want:
+            return c
     return max(due, key=lambda c: int(c["not_before"])) if due else None
 
 
@@ -347,6 +352,10 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         window = None
     save = save or (lambda: None)
     addr, gen = doc.get("address") or "", str(doc.get("genesis") or "").lower()
+
+    def choose(st, at, ld=0):
+        return pick(doc, st, at, ld, shared=keep)
+
     if now < int(state.get("next_ts") or 0):
         return "wait"
     txs = txs_fn(addr)
@@ -360,8 +369,8 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             last = max(last, got)
             state["last_ok_ts"] = last
     lead = LEAD_SEC if window is not None else 0
-    if keep and state.get("pending") and txs is not None and 0 < _nonce_int(state["pending"]) // 1000 < now - fac.NONCE_MAX_AGE:
-        state.setdefault("used", []).append(state["pending"])      # giữ 6 giờ (faucet cứ nói "đang chờ") mà ví vẫn chưa có tiền: thôi
+    if keep and state.get("pending") and txs is not None and 0 < _nonce_int(state["pending"]) // 1000 < now - fac.KEEP_NONCE_AGE:
+        state.setdefault("used", []).append(state["pending"])      # giữ quá lâu (faucet cứ nói "đang chờ" / bận) mà ví vẫn chưa có tiền: thôi
         _forget(state)
     s502 = state.get("sync_502")
     if (isinstance(s502, list) and len(s502) == 2 and txs is not None and not state.get("receipt")
@@ -374,7 +383,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
     # Nonce dở mới chỉ bị báo đầy ở cổng (chưa tới faucet): đổi sang chữ ký mới nhất. Giữ mãi thì làn kia lọt cửa với nonce
     # cao hơn là nó thành vô dụng: 26/12 giữ nonce 14:24 tới 16:29, lần duy nhất lọt cửa nhận 409 nonce_reused.
     old = state.get("pending")
-    if old and old == state.get("busy_nonce") and old != state.get("maybe_in") and not state.get("receipt") \
+    if not keep and old and old == state.get("busy_nonce") and old != state.get("maybe_in") and not state.get("receipt") \
             and pick(doc, {**state, "pending": None, "used": [*(state.get("used") or []), old]}, now, lead) is not None:
         state.setdefault("used", []).append(old)
         for k in ("pending", "busy_nonce"):
@@ -427,7 +436,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             return out
         if state.get("last_refusal") == RENEWED and late_grant():
             return "claimed-late"
-    c = pick(doc, state, now, lead)
+    c = choose(state, now, lead)
     if c is None:
         left = sum(1 for x in doc.get("claims") or [] if int(x.get("not_before") or 0) > now)
         nxt = _next_slot(doc, state, now)
@@ -487,7 +496,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             if out is not None and out != RESEND:
                 return out
             if out is None and not state.get("pending"):       # faucet bỏ đơn này: chữ ký mới hơn
-                c = pick(doc, state, t_now())
+                c = choose(state, t_now())
                 if c is None:
                     state["next_ts"] = int(t_now()) + POLL_MIN_SEC * 6
                     return "claim-dropped-by-faucet"
@@ -552,7 +561,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             if watch and state.get("last_refusal") == RENEWED:
                 if late_grant():
                     return "claimed-late"
-                c = pick(doc, state, t_now())
+                c = choose(state, t_now())
                 if c is not None:                           # xin tiếp ngay trong lượt; hold_until / WATCH_SEC vẫn giữ nhịp
                     state["pending"], resumed, queued = c["nonce"], False, False
                     continue
@@ -609,6 +618,15 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             fl = fac.nonce_floor(body)
             if fl:
                 state["nonce_floor"] = str(max(fl, _nonce_int(state.get("nonce_floor"))))
+            theirs = next((x for x in doc.get("claims") or [] if isinstance(x, dict) and str(x.get("nonce")) == str(fl)), None)
+            if keep and theirs is not None and str(fl) not in state["used"] and fac.shared_adopt(c["nonce"], fl, t_now()):
+                state["pending"] = theirs["nonce"]
+                log("làn GitHub đã gửi đơn mới hơn — dùng chung số thứ tự của đơn đó")
+                if watch:
+                    c, resumed = theirs, True
+                    continue                                    # hold_until giữ nhịp
+                state["next_ts"] = int(t_now()) + 60
+                return "nonce-reused-shared-claim"
             state["last_refusal"] = "409:nonce_reused"
             nxt = None if pick(doc, state, now + slept) is not None else _next_slot(doc, state, now + slept)
             state["next_ts"] = nxt if nxt is not None else now + slept + 60
