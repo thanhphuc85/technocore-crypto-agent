@@ -64,7 +64,10 @@ BUSY_WAIT = 1200
 # CANH LIÊN TỤC (chủ ví dùng ngày 25/12, tối 25/12 bỏ, quay về hai làn so le): đo từng phút 24 giờ, faucet chỉ phát ~9% thời gian, đa số đợt 1-5 phút, và khung 1-11
 # chỉ phủ 43% số đó. "all" = mỗi lượt canh /limits gần trọn 20 phút, lượt sau nối ngay; faucet mở mới gửi. Làn Actions phải
 # TẮT (Variable FLOP_FAUCET_AGENT_CLAIM=off), không thì hai làn đè nonce nhau. Muốn dùng lại: đặt FLOP_FAUCET_CLAIM_WINDOW=all trên máy.
-HOME_WINDOW = "1-11"
+# 27/12 (chủ ví: làm theo cách của github.com/kriptolia/flop-agent): mặc định CANH LIÊN TỤC, chờ đúng số giây faucet hẹn, đơn async, giữ đơn
+# qua 502 (home_keep). Làn Actions vẫn để làm dự phòng khi máy tắt: mỗi giờ hai làn chỉ lọt cửa chưa tới 1 lần nên hiếm khi đè nhau, và
+# bị 409 thì đã có đường dùng chữ ký mới hơn. Về lại cách cũ: đặt trên máy FLOP_FAUCET_CLAIM_WINDOW=1-11, FLOP_FAUCET_SYNC=on, FLOP_FAUCET_KEEP_CLAIM=off.
+HOME_WINDOW = "all"
 WATCH_SEC = 1150                   # xong trước lượt lịch sau đúng 20 phút (tác vụ 5 phút một lần, bỏ qua khi lượt cũ còn chạy)
 WATCH_POLL_SEC = 5                  # chủ ví 25/12 (trước 15): faucet đóng thì đọc /limits mỗi 5 giây để gửi sớm khi mở lại; chỉ đọc, KHÔNG gửi thêm đơn
 # 25/12 chiều (chủ ví): faucet còn mở thì cứ gửi tiếp, mỗi lần chờ đúng số giây faucet hẹn (thường 20-36), KHÔNG còn trần số lần mỗi 20 phút.
@@ -114,6 +117,10 @@ SPEND_WAIT = 900
 REFILL_MIN_SPEND = fac.REFILL_MIN_SPEND
 
 
+RESEND = "resend-same-claim"        # follow_receipt(keep=True): chưa có kết quả cuối, giữ biên nhận và gửi lại ĐÚNG đơn cũ
+RECEIPT_EVERY = 60                 # đang giữ đơn: hỏi biên nhận + xem ví mỗi phút, xen giữa các lần gửi lại
+
+
 def http_get_receipt(url: str, receipt: str):
     """GET trạng thái làn async với biên nhận ở header (không ở URL). -> (status, JSON | None, headers)."""
     r = requests.get(url, headers={"User-Agent": UA, "Authorization": f"Bearer {receipt}"}, timeout=30)
@@ -135,24 +142,34 @@ def http_post_sync(url, body):
 
 
 def home_sync() -> bool:
-    """Máy nhà gửi đồng bộ? Mặc định CÓ. 26/12: cả hai lần có tiền trong ngày (09:40Z, 12:57Z) đều là đơn đồng bộ của làn GitHub được
+    """Máy nhà gửi đồng bộ? Từ 27/12 mặc định KHÔNG (xem HOME_WINDOW), FLOP_FAUCET_SYNC=on để bật lại. 26/12: cả hai lần có tiền trong ngày (09:40Z, 12:57Z) đều là đơn đồng bộ của làn GitHub được
     faucet giữ kết nối hơn 100 giây; đơn async của máy nhà 24-26/12 được nhận 23 lần mà chỉ 3 lần có tiền."""
-    return os.environ.get("FLOP_FAUCET_SYNC", "").strip().lower() not in ("0", "false", "off", "no")
+    return fac.sync_claims()
+
+
+def home_keep() -> bool:
+    """Giữ đơn qua 502 (fac.HOLD_502_SEC): mặc định CÓ; FLOP_FAUCET_KEEP_CLAIM=off trên máy để tắt."""
+    return os.environ.get("FLOP_FAUCET_KEEP_CLAIM", "").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _forget(state: dict) -> None:
+    for k in ("pending", "busy_nonce", "receipt", "unclear_ts", "bare502"):
+        state.pop(k, None)
 
 
 def _granted(state: dict, nonce: str, now: float, tx: str) -> None:
     state.setdefault("used", []).append(nonce)
-    for k in ("pending", "busy_nonce", "receipt", "unclear_ts"):
-        state.pop(k, None)
+    _forget(state)
     state["last_ok_ts"] = int(now)
     state["next_ts"] = int(now) + REFILL_RETRY
     state["last_tx"] = str(tx or "")[:80]
 
 
 def follow_receipt(state: dict, now: float, url: str, *, get_receipt=http_get_receipt, sleep=time.sleep,
-                   first_wait=None, log=print, slept: int = 0, newer=None):
+                   first_wait=None, log=print, slept: int = 0, newer=None, keep: bool = False):
     """Hỏi trạng thái biên nhận async đang giữ. -> kết quả ngắn, hoặc None nếu biên nhận không còn dùng được
-    (401/404: bỏ biên nhận, gửi lại CÙNG nonce — faucet hứa cùng nonce không trả hai lần)."""
+    (401/404: bỏ biên nhận, gửi lại CÙNG nonce — faucet hứa cùng nonce không trả hai lần).
+    `keep`: 502 / 5xx / mất mạng chưa phải kết quả cuối -> RESEND; chỉ bỏ đơn khi fac.bare_502 nói đã quá lâu (-> None, RENEWED)."""
     receipt, nonce = state.get("receipt"), state.get("pending")
     wait = first_wait
     for i in range(POLL_TRIES):
@@ -166,6 +183,8 @@ def follow_receipt(state: dict, now: float, url: str, *, get_receipt=http_get_re
         try:
             st, body, hdr = get_receipt(url, receipt)
         except Exception as e:
+            if keep:
+                return RESEND
             state["next_ts"] = now + slept + POLL_ERROR_WAIT
             return f"async-poll-error:{type(e).__name__}"
         note = fac.answer_note(body, receipt)
@@ -177,8 +196,7 @@ def follow_receipt(state: dict, now: float, url: str, *, get_receipt=http_get_re
         failed = fac.failure_reason(body)
         if failed:
             state.setdefault("used", []).append(nonce)
-            for k in ("pending", "receipt", "busy_nonce", "unclear_ts"):
-                state.pop(k, None)
+            _forget(state)
             state["next_ts"] = now + slept + REFUSE_WAIT_BY_REASON[failed]
             state["last_refusal"] = f"{st}:{failed}"
             log(f"faucet báo chuyển tiền hỏng ({st}): {note}")
@@ -186,13 +204,27 @@ def follow_receipt(state: dict, now: float, url: str, *, get_receipt=http_get_re
         if st in (401, 403, 404, 410):
             state.pop("receipt", None)
             state.pop("unclear_ts", None)
+            state.pop("bare502", None)
             log(f"biên nhận async không còn dùng được ({st}) — gửi lại cùng nonce")
             return None
         if st == 202 or (st == 200 and status == "pending"):
             state.pop("unclear_ts", None)
+            state.pop("bare502", None)
             wait = fac._wait_s(hdr, body) or POLL_MIN_SEC
             log(f"[{i + 1}/{POLL_TRIES}] faucet đang xử lý (async {status or st}) — chờ {max(POLL_MIN_SEC, wait)}s")
             continue
+        if keep:
+            if st == 502 and fac.bare_502(state, now + slept):
+                first, reads = state["bare502"]
+                state.setdefault("used", []).append(nonce)
+                _forget(state)
+                state["last_refusal"] = RENEWED
+                log(f"biên nhận 502 suốt {int(now + slept - first) // 60} phút ({reads} lần) — bỏ đơn cũ, dùng chữ ký mới hơn")
+                return None
+            if st == 429:
+                state["hold_until"] = now + slept + max(EDGE_LIMIT_WAIT, fac._wait_s(hdr, body) or 0)
+            log(f"hỏi biên nhận chưa rõ ({st}: {note}) — giữ biên nhận, gửi lại đúng đơn cũ")
+            return RESEND
         first = state.get("unclear_ts")
         if st == 502 and newer is not None and newer():
             if not isinstance(first, (int, float)) or not RENEW_AFTER <= now + slept - first:
@@ -306,9 +338,10 @@ def _next_slot(doc: dict, state: dict, now: float):
 
 def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs_fn=wallet_txs, sleep=time.sleep,
         log=print, get_receipt=http_get_receipt, spend_fn=paid_since, window=None, clock=None, watch=False, save=None,
-        sync=False) -> str:
+        sync=False, keep=False) -> str:
     """Một lượt; sửa `state` tại chỗ; trả kết quả ngắn. `window` (fac.claim_window) = chỉ GỬI yêu cầu xin trong khung;
     `clock()` = giờ thật trong đợt (mặc định now + giây đã ngủ). `watch` = canh gần trọn 20 phút (WATCH_SEC), bỏ qua `window`;
+    `keep` = giữ đơn đã được nhận qua 502 (xem follow_receipt).
     `save()` = ghi trạng thái ngay (trước khi gửi, sau khi có biên nhận) để lượt bị ngắt không gửi dồn hay mất biên nhận."""
     if watch:
         window = None
@@ -323,11 +356,13 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         if recent:
             got = max(g["ts"] for g in recent)
             if got > last:                                 # khoản mới (kể cả làn agent nhận): lần xin dở không còn nghĩa
-                state.pop("pending", None)
-                state.pop("receipt", None)
+                _forget(state)
             last = max(last, got)
             state["last_ok_ts"] = last
     lead = LEAD_SEC if window is not None else 0
+    if keep and state.get("pending") and txs is not None and 0 < _nonce_int(state["pending"]) // 1000 < now - fac.DAY:
+        state.setdefault("used", []).append(state["pending"])      # giữ cả ngày mà ví vẫn chưa có tiền: thôi
+        _forget(state)
     s502 = state.get("sync_502")
     if (isinstance(s502, list) and len(s502) == 2 and txs is not None and not state.get("receipt")
             and state.get("pending") == s502[0] and now - s502[1] >= RENEW_AFTER
@@ -386,8 +421,9 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
     use_async = chain.get("asyncClaims") is True and not sync
     status_url = f"{base}{path.rstrip('/')}/status"
     if state.get("receipt") and state.get("pending"):
-        out = follow_receipt(state, now, status_url, get_receipt=get_receipt, sleep=sleep, log=log, newer=lambda: has_newer(now))
-        if out is not None:
+        out = follow_receipt(state, now, status_url, get_receipt=get_receipt, sleep=sleep, log=log,
+                             newer=None if keep else lambda: has_newer(now), keep=keep)
+        if out is not None and out != RESEND:
             return out
         if state.get("last_refusal") == RENEWED and late_grant():
             return "claimed-late"
@@ -430,15 +466,32 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         return fac.in_window(t_now() + sec, window) if window is not None else slept + sec < BUSY_WAIT
 
     shut = ""
+    poll_at = t_now() + RECEIPT_EVERY                    # đang giữ đơn: lần hỏi biên nhận kế tiếp
     held = False                                        # faucet từng giữ kết nối tới hết giờ chờ: tiền có thể đang về
     tries = WATCH_TRIES if watch else TRIES
     for i in range(tries):
         if held and late_grant():
             state.setdefault("used", []).append(c["nonce"])
-            for k in ("pending", "busy_nonce"):
-                state.pop(k, None)
+            _forget(state)
             log("tiền đã về ví sau lần faucet giữ kết nối — dừng, không gửi nữa")
             return "claimed-late"
+        if keep and state.get("receipt") and t_now() >= poll_at:
+            if late_grant():
+                state.setdefault("used", []).append(c["nonce"])
+                _forget(state)
+                log("tiền của đơn đang giữ đã về ví — dừng, không gửi nữa")
+                return "claimed-late"
+            out = follow_receipt(state, t_now(), status_url, get_receipt=get_receipt, sleep=nap, log=log, keep=True)
+            poll_at = t_now() + RECEIPT_EVERY
+            save()
+            if out is not None and out != RESEND:
+                return out
+            if out is None and not state.get("pending"):       # faucet bỏ đơn này: chữ ký mới hơn
+                c = pick(doc, state, t_now())
+                if c is None:
+                    state["next_ts"] = int(t_now()) + POLL_MIN_SEC * 6
+                    return "claim-dropped-by-faucet"
+                state["pending"], resumed, queued = c["nonce"], False, False
         h = hold() if watch else 0
         if h:
             if not can_wait(h):
@@ -484,11 +537,16 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             # Làn async: faucet đã giữ chỗ cho nonce này -> giữ biên nhận (trong file trạng thái), hỏi trạng thái.
             state["receipt"] = body["receipt"]
             state.pop("unclear_ts", None)
+            state.pop("bare502", None)
             save()
             log(f"faucet nhận yêu cầu async (202 {str(body.get('status') or '')[:20]}) — chờ kết quả")
             out = follow_receipt(state, now, status_url, get_receipt=get_receipt, sleep=sleep, log=log,
                                  first_wait=wait or POLL_MIN_SEC, slept=slept,
-                                 newer=(lambda: has_newer(t_now())) if watch else None)
+                                 newer=(lambda: has_newer(t_now())) if watch and not keep else None, keep=keep)
+            if out == RESEND:
+                poll_at = t_now() + RECEIPT_EVERY
+                nap(WATCH_MIN)
+                continue
             if out is not None:
                 return out
             if watch and state.get("last_refusal") == RENEWED:
@@ -510,7 +568,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             detail += " edge"                                   # đầy ở cổng, chưa tới faucet: chữ ký còn nguyên
         if reason == "faucet_busy":
             state["busy_nonce"] = c["nonce"]                    # nhớ: nonce này từng bị bận (có thể bị ghi hỏng)
-            if not detail.endswith(" edge") and not queued:
+            if not detail.endswith(" edge") and not queued and not (keep and state.get("receipt")):
                 # llms.txt + SDK 0.18: faucet_busy KHÔNG kèm queue "busy" = tới faucet rồi bị từ chối, không trả gì, nonce có
                 # thể đã ghi hỏng -> lần sau dùng chữ ký mới hơn. Chưa có cái mới: giữ, 409 đã có đường xử lý riêng.
                 newer = pick(doc, {**state, "pending": None, "used": [*(state.get("used") or []), c["nonce"]]}, t_now())
@@ -547,8 +605,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             # dùng chữ ký ký sẵn kế tiếp có nonce cao hơn: có cái tới giờ -> lượt sau (5 phút); chưa -> đúng giờ của nó.
             # Trước 13/12 rơi vào nhánh dưới = chờ 6 giờ (hoặc 25 phút nếu nonce từng bận).
             state.setdefault("used", []).append(c["nonce"])
-            state.pop("pending", None)
-            state.pop("busy_nonce", None)
+            _forget(state)
             fl = fac.nonce_floor(body)
             if fl:
                 state["nonce_floor"] = str(max(fl, _nonce_int(state.get("nonce_floor"))))
@@ -557,6 +614,16 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             state["next_ts"] = nxt if nxt is not None else now + slept + 60
             return "nonce-reused-next-signature"
         # Kết quả cuối (4xx): nonce này xong; hẹn đúng giờ faucet báo, không có thì 1 giờ (429) hoặc 6 giờ.
+        if keep and state.get("receipt"):
+            if st == 429:                                       # đơn đang giữ còn nguyên, chỉ nghỉ
+                state["next_ts"] = int(t_now()) + max(EDGE_LIMIT_WAIT, wait or 0)
+                return "rate-limited-keep-claim:429"
+            if reason == "agent_spend_missing" and late_grant():     # đơn đang giữ vừa được trả
+                state.setdefault("used", []).append(c["nonce"])
+                _forget(state)
+                return "claimed-late"
+            for k in ("receipt", "bare502", "unclear_ts"):
+                state.pop(k, None)
         state.setdefault("used", []).append(c["nonce"])
         state.pop("pending", None)
         if queued and st in (409, 429):
@@ -597,7 +664,7 @@ def main(argv=None):
     raw = (os.environ.get("FLOP_FAUCET_CLAIM_WINDOW") or HOME_WINDOW).strip().lower()
     sync = home_sync()
     out = run(doc, state, time.time(), window=fac.claim_window(raw), clock=time.time, watch=raw == "all",
-              save=lambda: _save(sf, state), sync=sync, post=http_post_sync if sync else http_post)
+              save=lambda: _save(sf, state), sync=sync, keep=home_keep(), post=http_post_sync if sync else http_post)
     state["used"] = list(state.get("used") or [])[-400:]
     state["last_outcome"], state["at"] = out, int(time.time())
     _save(sf, state)
