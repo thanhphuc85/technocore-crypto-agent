@@ -1036,3 +1036,12 @@ def test_keep_claim_final_answers_drop_the_receipt_with_the_nonce(monkeypatch):
 def test_keep_claim_is_off_by_default(monkeypatch):
     monkeypatch.delenv("FLOP_FAUCET_KEEP_CLAIM", raising=False)
     assert fac.keep_claim() is False
+
+
+def test_keep_claim_still_gives_up_after_six_hours(monkeypatch):
+    monkeypatch.setenv("FLOP_FAUCET_KEEP_CLAIM", "on")
+    for age, kept in ((fac.NONCE_MAX_AGE - 60, True), (fac.NONCE_MAX_AGE + 60, False)):
+        nonce, sent = str(int((NOW - age) * 1000)), []
+        edge = (503, {"reason": "faucet_busy", "queue": "busy"}, None)
+        rec, _, _ = _poll_once({"nonce": nonce, "receipt": "r"}, (502, None, None), sent=sent, post=[edge], grants_fn=lambda a: [])
+        assert (rec["nonce"] == nonce and rec.get("receipt") == "r") is kept and len(sent) == 1
