@@ -973,9 +973,9 @@ def test_home_keeps_the_same_claim_through_502_until_it_is_paid():
     assert sum(b - a < sp.RECEIPT_EVERY for a, b in zip(w.asked, w.asked[1:])) <= 1                # chỉ lúc sang lượt mới
 
 
-def test_home_drops_the_claim_only_after_half_an_hour_of_502():
+def test_home_drops_the_claim_only_after_six_hours_of_502():
     w = _Keep(lambda t, n: TAKEN if n == 1 else EDGE, lambda t, n: (502, None))
-    while w.t < W0 + 4000:                                     # bộ chữ ký của test: mỗi giờ một cái, cái kế ở giây 3211
+    while w.t < W0 + 7 * 3600:
         w.run()
         w.t = max(w.t + 1, float(w.st.get("next_ts") or 0))
     first = w.sent[0][1]
@@ -986,8 +986,8 @@ def test_home_drops_the_claim_only_after_half_an_hour_of_502():
     assert first in w.st["used"] and any("bỏ đơn cũ" in m for m in w.logs)
 
 
-def test_home_pending_answers_restart_the_half_hour():
-    st = {"bare502": [W0 - 9000, 50]}
+def test_home_pending_answers_restart_the_502_clock():
+    st = {"bare502": [W0 - fac.HOLD_502_SEC - 60, 50]}
     assert sp.follow_receipt({**st, "receipt": "r", "pending": "1"}, W0, "u", get_receipt=lambda u, r: (502, None, {}),
                              sleep=lambda s: None, log=lambda m: None, keep=True) is None
     s2, ans = {**st, "receipt": "r", "pending": "1"}, iter([(202, {"status": "pending"}, {}), (502, None, {})])
@@ -1018,12 +1018,91 @@ def test_home_holding_a_claim_other_answers():
     assert w.st["next_ts"] >= w.t + sp.EDGE_LIMIT_WAIT - 1
 
 
-def test_home_gives_up_a_claim_that_stays_pending_for_six_hours():
+def test_home_gives_up_a_claim_that_stays_pending_for_too_long():
     w = _Keep(lambda t, n: TAKEN, lambda t, n: (202, {"status": "pending"}))
-    while w.t < W0 + 8 * 3600:
+    while w.t < W0 + 20 * 3600:
         w.run()
         w.t = max(w.t + 1, float(w.st.get("next_ts") or 0))
     first = w.sent[0][1]
     last, newer = max(t for t, n, _ in w.sent if n == first), min(t for t, n, _ in w.sent if n != first)
     born = int(first) // 1000 - W0
-    assert last <= born + fac.NONCE_MAX_AGE < newer + 1 and newer < born + fac.NONCE_MAX_AGE + 900
+    assert last <= born + fac.KEEP_NONCE_AGE + sp.WATCH_SEC and born + fac.KEEP_NONCE_AGE < newer + 1 and newer < born + fac.KEEP_NONCE_AGE + sp.WATCH_SEC + 900
+
+
+# --- hai làn dùng chung một đơn (28/12) --------------------------------------------------------------------------------
+G0 = DAY0 + 20 * 3600 + 240                                 # một khung :04 của bộ chữ ký thật (mỗi 20 phút)
+
+
+def _doc20():
+    return ps.build(KEY, ADDR, GEN, [G0 + k * 1200 for k in range(-60, 60)])
+
+
+def _busy_then(answers, sent):
+    it = iter(answers)
+
+    def post(url, body):
+        sent.append(body["nonce"])
+        st, d = next(it, EDGE)
+        return st, d, {"Retry-After": "28"}
+    return post
+
+
+def _home(st, now, answers, sent, grant=None, **kw):
+    t = [now]
+    return sp.run(_doc20(), st, now, get=_get_async, post=_busy_then(answers, sent), txs_fn=lambda a: [_grant(grant)] if grant else [],
+                  sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0], log=lambda m: None, watch=True, keep=True,
+                  get_receipt=lambda u, r: (502, None, {}), spend_fn=lambda a, x: 1.0, **kw)
+
+
+def test_both_lanes_choose_the_same_claim(monkeypatch):
+    monkeypatch.setenv("FLOP_FAUCET_KEEP_CLAIM", "on")
+    for grant in (None, G0 - 7000, G0 - 40000):
+        home, gh = [], []
+        _home({}, G0 + 100, [], home, grant=grant)
+        fac.run_step({}, KEY, ADDR, G0 + 2500, _get_async, lambda u, b: gh.append(b["nonce"]) or (*EDGE, {}),
+                     grants_fn=lambda a: [_grant(grant)] if grant else [], http_get_receipt=lambda u, r: (502, None, {}))
+        assert len(set(home)) == 1 and set(gh) == set(home)
+
+
+def test_home_takes_over_the_github_claim_on_409():
+    theirs, sent = str(G0 * 1000), []
+    mine = str((G0 - 1200) * 1000)
+    r409 = (409, {"reason": "nonce_reused", "error": f"sign a nonce greater than {theirs}"})
+    st = {"pending": mine, "receipt": "r"}
+    assert _home(st, G0 + 100, [r409, TAKEN], sent) == "busy-retry-later"
+    assert sent[0] == mine and set(sent[1:]) == {theirs} and st["pending"] == theirs and st["receipt"] == TAKEN[1]["receipt"]
+    # số không thuộc bộ chữ ký (đơn kiểu cũ của GitHub): như trước, đợi chữ ký cao hơn
+    st = {"pending": mine, "receipt": "r"}
+    odd = (409, {"reason": "nonce_reused", "error": f"sign a nonce greater than {int(theirs) + 7}"})
+    assert _home(st, G0 + 100, [odd], []) == "nonce-reused-next-signature" and "pending" not in st
+
+
+def test_two_lanes_never_kill_each_others_claim_for_five_hours_of_502(monkeypatch):
+    """Faucet giả: nhớ số cao nhất đã nhận, số thấp hơn -> 409; phần lớn lần gửi bị báo đầy; hỏi biên nhận luôn 502."""
+    monkeypatch.setenv("FLOP_FAUCET_KEEP_CLAIM", "on")
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "30")
+    top, n, codes, taken = [0], [0], [], set()
+
+    def post(url, body):
+        n[0] += 1
+        if n[0] % 17:
+            return (*EDGE, {"Retry-After": "28"})
+        x = int(body["nonce"])
+        codes.append(409 if x < top[0] else 202)
+        if x < top[0]:
+            return 409, {"reason": "nonce_reused", "error": f"sign a nonce greater than {top[0]}"}, {}
+        top[0] = x
+        taken.add(x)
+        return 202, {"status": "pending", "receipt": "rcpt"}, {"Retry-After": "28"}
+
+    home, gh, grant = {}, {"nonce": str((G0 - 9000) * 1000 + 7)}, G0 - 7000             # GitHub đang giữ một đơn kiểu cũ
+    kw = dict(get=_get_async, post=post, log=lambda m: None, spend_fn=lambda a, x: 1.0, get_receipt=lambda u, r: (502, None, {}))
+    for k in range(15):
+        now = G0 + 60 + k * 1200
+        t = [now]
+        sp.run(_doc20(), home, now, txs_fn=lambda a: [_grant(grant)], sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0],
+               watch=True, keep=True, **kw)
+        gh, _, _ = fac.run_step({**gh, "next_ts": 0}, KEY, ADDR, now + 600, _get_async, post, grants_fn=lambda a: [_grant(grant)],
+                                http_get_receipt=lambda u, r: (502, None, {}), sleep=lambda s: None, log=lambda m: None)
+    assert codes.count(202) > 10 and codes.count(409) <= 1                               # chỉ đơn kiểu cũ bị từ chối
+    assert len(taken) == 1 and gh["nonce"] == home["pending"] == str(top[0])
