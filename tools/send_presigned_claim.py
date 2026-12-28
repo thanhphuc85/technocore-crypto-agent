@@ -67,7 +67,11 @@ BUSY_WAIT = 1200
 # 27/12 (chủ ví: làm theo cách của github.com/kriptolia/flop-agent): mặc định CANH LIÊN TỤC, chờ đúng số giây faucet hẹn, đơn async, giữ đơn
 # qua 502 (home_keep). Làn Actions vẫn để làm dự phòng khi máy tắt: mỗi giờ hai làn chỉ lọt cửa chưa tới 1 lần nên hiếm khi đè nhau, và
 # bị 409 thì đã có đường dùng chữ ký mới hơn. Về lại cách cũ: đặt trên máy FLOP_FAUCET_CLAIM_WINDOW=1-11, FLOP_FAUCET_SYNC=on, FLOP_FAUCET_KEEP_CLAIM=off.
-HOME_WINDOW = "all"
+# 28/12 (chủ ví): VỀ LẠI CÁCH 26/12 = khung 1-11, gửi ĐỒNG BỘ, không giữ đơn qua 502; làn Actions cũng đồng bộ, khung 11-1. Đo trên ví này:
+# đồng bộ 26/12 09:23Z - 27/12 08:51Z: 10 đơn được nhận, 4 có tiền (41 FLOP / 23,5 giờ); async + giữ đơn 27/12 08:51Z - 28/12 03:37Z:
+# ~10 lần được nhận, 1 có tiền (10 FLOP / 19 giờ). Muốn chạy kiểu kia: trên máy FLOP_FAUCET_CLAIM_WINDOW=all, FLOP_FAUCET_SYNC=off,
+# FLOP_FAUCET_KEEP_CLAIM=on.
+HOME_WINDOW = "1-11"
 WATCH_SEC = 1150                   # xong trước lượt lịch sau đúng 20 phút (tác vụ 5 phút một lần, bỏ qua khi lượt cũ còn chạy)
 WATCH_POLL_SEC = 5                  # chủ ví 25/12 (trước 15): faucet đóng thì đọc /limits mỗi 5 giây để gửi sớm khi mở lại; chỉ đọc, KHÔNG gửi thêm đơn
 # 25/12 chiều (chủ ví): faucet còn mở thì cứ gửi tiếp, mỗi lần chờ đúng số giây faucet hẹn (thường 20-36), KHÔNG còn trần số lần mỗi 20 phút.
@@ -142,14 +146,13 @@ def http_post_sync(url, body):
 
 
 def home_sync() -> bool:
-    """Máy nhà gửi đồng bộ? Từ 27/12 mặc định KHÔNG (xem HOME_WINDOW), FLOP_FAUCET_SYNC=on để bật lại. 26/12: cả hai lần có tiền trong ngày (09:40Z, 12:57Z) đều là đơn đồng bộ của làn GitHub được
-    faucet giữ kết nối hơn 100 giây; đơn async của máy nhà 24-26/12 được nhận 23 lần mà chỉ 3 lần có tiền."""
-    return fac.sync_claims()
+    """Máy nhà gửi đồng bộ? Mặc định CÓ (xem HOME_WINDOW); FLOP_FAUCET_SYNC=off trên máy = async."""
+    return os.environ.get("FLOP_FAUCET_SYNC", "").strip().lower() not in ("0", "false", "off", "no")
 
 
 def home_keep() -> bool:
-    """Giữ đơn qua 502 (fac.HOLD_502_SEC): mặc định CÓ; FLOP_FAUCET_KEEP_CLAIM=off trên máy để tắt."""
-    return os.environ.get("FLOP_FAUCET_KEEP_CLAIM", "").strip().lower() not in ("0", "false", "off", "no")
+    """Giữ đơn qua 502 (fac.HOLD_502_SEC): mặc định KHÔNG (xem HOME_WINDOW); FLOP_FAUCET_KEEP_CLAIM=on trên máy để bật."""
+    return fac.keep_claim()
 
 
 def _forget(state: dict) -> None:

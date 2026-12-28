@@ -449,7 +449,7 @@ HOME_W = fac.claim_window("4-14")                             # khung mẫu cho 
 
 def test_home_window_matches_task_schedule_and_presigned_slots():
     w = fac.claim_window("1-11")                               # khung cũ của máy nhà (đặt lại bằng biến trên máy); làn Actions 11-1
-    assert w == (60, 660) and sp.HOME_WINDOW == "all"          # 27/12: mặc định canh liên tục
+    assert w == (60, 660) and sp.HOME_WINDOW == "1-11"         # 28/12: về lại khung của máy nhà
     gh = fac.claim_window("11-1")                              # hai làn không bao giờ cùng được gửi
     assert not any(fac.in_window(DAY0 + s, w) and fac.in_window(DAY0 + s, gh) for s in range(1200))
     for h in range(24):                                        # chữ ký HH:05Z và lượt :01:29 / :21:29 / :41:29
@@ -826,7 +826,7 @@ def test_home_watch_ignores_a_broken_clock_in_the_saved_state():
     assert w.run().startswith("claimed") and w.sent[0][0] < 5
 
 
-def test_home_main_watches_all_the_time_by_default_and_the_env_can_bring_the_window_back(monkeypatch, tmp_path):
+def test_home_main_sends_sync_in_its_window_by_default_and_the_env_can_bring_the_watch_back(monkeypatch, tmp_path):
     f, seen = tmp_path / "p.json", []
     f.write_text(json.dumps(_doc()), encoding="utf-8")
     monkeypatch.setattr(sp, "run", lambda doc, st, now, **kw: seen.append((kw["watch"], kw["window"], kw["sync"], kw["keep"])) or "x")
@@ -834,11 +834,11 @@ def test_home_main_watches_all_the_time_by_default_and_the_env_can_bring_the_win
     monkeypatch.delenv("FLOP_FAUCET_KEEP_CLAIM", raising=False)
     monkeypatch.delenv("FLOP_FAUCET_CLAIM_WINDOW", raising=False)
     sp.main(["--file", str(f)])
-    monkeypatch.setenv("FLOP_FAUCET_CLAIM_WINDOW", "1-11")
-    monkeypatch.setenv("FLOP_FAUCET_SYNC", "on")
-    monkeypatch.setenv("FLOP_FAUCET_KEEP_CLAIM", "off")
+    monkeypatch.setenv("FLOP_FAUCET_CLAIM_WINDOW", "all")
+    monkeypatch.setenv("FLOP_FAUCET_SYNC", "off")
+    monkeypatch.setenv("FLOP_FAUCET_KEEP_CLAIM", "on")
     sp.main(["--file", str(f)])
-    assert seen == [(True, None, False, True), (False, (60, 660), True, False)]
+    assert seen == [(False, (60, 660), True, False), (True, None, False, True)]
 
 
 # --- máy nhà gửi đồng bộ (26/12) -----------------------------------------------------------------------------------
@@ -907,11 +907,11 @@ def test_home_sync_timeout_then_edge_busy_moves_on_next_burst_when_the_wallet_is
         assert (int(s2[0]["nonce"]) > int(old)) is fresh and (s2[0]["nonce"] == old) is not fresh
 
 
-def test_home_sync_is_off_unless_switched_on_and_waits_long_enough(monkeypatch):
+def test_home_sync_is_on_unless_switched_off_and_waits_long_enough(monkeypatch):
     monkeypatch.delenv("FLOP_FAUCET_SYNC", raising=False)
-    assert sp.home_sync() is False
-    monkeypatch.setenv("FLOP_FAUCET_SYNC", "on")
     assert sp.home_sync() is True
+    monkeypatch.setenv("FLOP_FAUCET_SYNC", "off")
+    assert sp.home_sync() is False
     seen = {}
 
     class R:
