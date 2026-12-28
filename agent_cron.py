@@ -3824,9 +3824,10 @@ def _claim_paid_since(addr, since_ts):
     return fac.paid_total(rows, since_ts) if isinstance(rows, list) else None
 
 
-def testnet_claim_step(state: dict, private_key, now: float = None) -> str:
+def testnet_claim_step(state: dict, private_key, now: float = None, stop=None) -> str:
     """(GATED FLOP_FAUCET_AGENT_CLAIM) Nhận 10 FLOP testnet/ngày qua làn agent của faucet, ký bằng khoá ví (DID).
-    Không ghi sổ cái; chỉ lưu lịch sử claim (bền qua KV) và báo Telegram khi nhận / khi bị từ chối lần đầu."""
+    Không ghi sổ cái; chỉ lưu lịch sử claim (bền qua KV) và báo Telegram khi nhận / khi bị từ chối lần đầu.
+    `stop` (threading.Event) = cắt đợt gửi sớm khi được đặt (xem testnet_claim_watch)."""
     import flop_agent_claim as fac
     if not fac.enabled():
         return "off"
@@ -3840,7 +3841,8 @@ def testnet_claim_step(state: dict, private_key, now: float = None) -> str:
         rec, outcome, alert = fac.run_step(state.get(fac.KEY), wk, addr, time.time() if now is None else now,
                                            _claim_http_get, _claim_http_post, grants_fn=_claim_wallet_txs,
                                            http_get_receipt=_claim_http_get_receipt, spend_fn=_claim_paid_since,
-                                           window=fac.env_window(), clock=time.time if now is None else None)
+                                           window=fac.env_window(), clock=time.time if now is None else None,
+                                           **({"sleep": stop.wait, "halt": stop.is_set} if stop is not None else {}))
         if outcome == "wait":
             return outcome
         print(f"[claim] faucet testnet: {outcome}")
@@ -3970,6 +3972,39 @@ def _wait_from_text(text):
     if not mult:
         return None
     return max(0, int(float(m.group(1)) * mult))
+
+
+CLAIM_WATCH_POLL = 30                  # bao lâu xem lại giờ hẹn xin faucet một lần trong lúc phiên mua đang chạy
+CLAIM_WATCH_ERROR = 300                # bước xin lỗi bất ngờ (không ghi giờ hẹn) -> nghỉ chừng này rồi mới thử lại
+
+
+def testnet_claim_watch(state: dict, private_key, first=None):
+    """28/12: một lượt có phiên mua dài 60-106 phút và giữ hàng đợi `concurrency`, nên các lượt 5 phút khác bị huỷ; faucet lại
+    chỉ được xin MỘT đợt ở đầu lượt -> làn GitHub im suốt phiên (7,1 giờ trong 24 giờ). Luồng phụ này xin tiếp đúng giờ hẹn
+    (`next_ts`, tức đúng khung + luật chi tối thiểu như mọi lượt) tới khi bước mua xong. `first` = luồng của đợt đầu lượt:
+    chờ nó xong đã, không để hai đợt gửi cùng lúc. Xin faucet chỉ ký tin nhắn, không gửi giao dịch từ ví -> không đụng
+    nonce của lệnh mở kênh. Trả (stop, thread); caller đặt `stop` rồi join trước khi lưu KV. None = làn xin đang tắt."""
+    import flop_agent_claim as fac
+    if not fac.enabled():
+        return None
+    stop = threading.Event()
+
+    def loop():
+        pause = CLAIM_WATCH_POLL
+        while not stop.wait(pause):
+            pause = CLAIM_WATCH_POLL
+            if first is not None and first.is_alive():
+                continue
+            rec = state.get(fac.KEY)
+            try:
+                due = time.time() >= int((rec if isinstance(rec, dict) else {}).get("next_ts") or 0)
+            except (TypeError, ValueError):
+                due = True
+            if due and testnet_claim_step(state, private_key, stop=stop) in ("error", "no-wallet"):
+                pause = CLAIM_WATCH_ERROR
+    t = threading.Thread(target=loop, name="faucet-claim-watch", daemon=True)
+    t.start()
+    return stop, t
 
 
 def faucet_step(state: dict, private_key, did) -> str:
@@ -6990,8 +7025,15 @@ def main():
 
     # 3a9a) (Tùy chọn, GATED) MUA TRỰC TIẾP từ một miner — kênh đứng tên CHÍNH ví agent (flop_direct).
     #       Mặc định TẮT (FLOP_DIRECT_ENABLED). Độc lập với đường gateway ở trên.
-    direct_status = direct_session_step(state, private_key, now)
+    _claim_watch = testnet_claim_watch(state, private_key, _claim_thread)
+    try:
+        direct_status = direct_session_step(state, private_key, now)
+    finally:
+        if _claim_watch is not None:
+            _claim_watch[0].set()
     direct_watchdog_step(state, now)
+    if _claim_watch is not None:
+        _claim_watch[1].join()                   # tối đa một lần gửi đang dở (SYNC_POST_TIMEOUT 100 s)
     if _claim_thread is not None:
         _claim_thread.join()                     # kết quả xin faucet phải có trong state trước khi lưu KV cuối lượt
 

@@ -197,6 +197,7 @@ def busy_pause(wait) -> tuple:
 # liền, mọi yêu cầu gửi lúc đó đều bận. Trong đợt gửi: đang đóng thì hỏi lại /limits mỗi OPEN_POLL_SEC giây, mở mới gửi; lần hỏi
 # không tính vào số lần gửi.
 OPEN_POLL_SEC = 10
+HALT_RETRY = 30                    # đợt gửi bị cắt vì phiên mua đã xong -> lượt agent kế gửi tiếp
 
 
 def closed_reason(lim) -> str:
@@ -467,12 +468,13 @@ def _trim(rec: dict) -> dict:
 
 
 def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, grants_fn=None, http_get_receipt=None,
-             sleep=time.sleep, log=print, window=None, clock=None, spend_fn=None):
+             sleep=time.sleep, log=print, window=None, clock=None, spend_fn=None, halt=None):
     """Một lượt. `http_get(url) -> (status, json|None)`, `http_post(url, body) -> (status, json|None, headers)`.
     `grants_fn(address)` -> giao dịch explorer gần đây của ví (None = không kiểm on-chain).
     `http_get_receipt(url, receipt) -> (status, json|None, headers)` hỏi trạng thái làn async (None = không dùng async).
     `spend_fn(address, ts)` -> FLOP đã trả miner từ `ts` (None = không biết): chưa đủ để nạp lại thì không gửi.
     `sleep` / `log` chỉ dùng cho đợt gửi khi bận (FLOP_FAUCET_BUSY_TRIES > 1).
+    `halt()` True = nơi gọi cần dừng đợt gửi sớm (phiên mua vừa xong): không gửi thêm, giữ rec sạch, hẹn lại sau HALT_RETRY.
     `window` (claim_window) = chỉ GỬI yêu cầu xin trong khung đó; `clock()` = giờ thật trong đợt (mặc định now + giây đã ngủ).
     Trả (rec mới, outcome, alert|None). Không ném lỗi mạng ra ngoài; rec luôn có `at` (luật blob bền)."""
     rec = dict(rec) if isinstance(rec, dict) else {}
@@ -647,12 +649,17 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         sleep(sec)
         napped[0] += sec
 
+    def halted():
+        return halt is not None and bool(halt())
+
     def can_wait(sec):
+        if halted():
+            return False
         return in_window(t_now() + sec, window) if window is not None else napped[0] + sec < BUSY_BURST_WAIT
 
     def again(st, detail, wait=None):
         """Faucet chưa có kết quả cuối: còn lượt trong đợt -> nghỉ theo busy_pause rồi gửi lại (True)."""
-        if tries <= 1 or sent_n >= tries:
+        if tries <= 1 or sent_n >= tries or halted():
             return False
         pause, why = busy_pause(wait)
         if window is not None and not in_window(t_now() + pause, window):
@@ -662,9 +669,11 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         log(f"[claim] [{sent_n}/{tries}] faucet bận ({st} {detail}) — chờ {pause}s ({why}), "
             f"{'giữ nguyên nonce' if rec.get('nonce') else 'ký nonce mới'}")
         nap(pause)
-        return True
+        return not halted()
 
     def busy_retry(wait, single):
+        if halted():                             # đợt bị cắt giữa chừng: lượt agent kế gửi tiếp ngay, không bỏ phần khung còn lại
+            return max(0, int(t_now()) - now_i) + max(HALT_RETRY, wait or 0)
         # Có khung: đợt kế ở đầu khung kế tiếp (20 phút một đợt). Không khung, hết đợt (tries > 1): nghỉ
         # BUSY_BURST_WAIT tính từ đầu đợt (giống máy nhà); một lần/lượt: như cũ.
         if keep and rec.get("receipt"):
