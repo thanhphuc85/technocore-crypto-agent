@@ -449,7 +449,7 @@ HOME_W = fac.claim_window("4-14")                             # khung mẫu cho 
 
 def test_home_window_matches_task_schedule_and_presigned_slots():
     w = fac.claim_window("1-11")                               # khung cũ của máy nhà (đặt lại bằng biến trên máy); làn Actions 11-1
-    assert w == (60, 660) and sp.HOME_WINDOW == "1-11"         # 28/12: về lại khung của máy nhà
+    assert w == (60, 660) and sp.HOME_WINDOW == "all" and fac.claim_window(sp.HOME_WINDOW) is None   # 30/12: chỉ máy nhà, canh liên tục
     gh = fac.claim_window("11-1")                              # hai làn không bao giờ cùng được gửi
     assert not any(fac.in_window(DAY0 + s, w) and fac.in_window(DAY0 + s, gh) for s in range(1200))
     for h in range(24):                                        # chữ ký HH:05Z và lượt :01:29 / :21:29 / :41:29
@@ -765,9 +765,9 @@ def test_home_watch_keeps_sending_for_as_long_as_the_faucet_stays_open():
     w.day(6 * 3600)
     ts = [a for a, _, _ in w.sent]
     gaps = [b - a for a, b in zip(ts, ts[1:])]
-    assert min(gaps) == 27 and max(gaps) <= 27 + 75                           # không có trần số lần; hở nhất là lúc giao lượt
-    assert len(ts) >= 6 * 3600 / 27 * 0.93
-    assert len(w.st["sent"]) <= 3600 / 27 + 1                                 # file trạng thái không phình
+    assert min(gaps) == sp.WATCH_MIN and max(gaps) <= sp.WATCH_MIN + 75       # 30/12: 60 giây một lần; hở nhất là lúc giao lượt
+    assert len(ts) >= 6 * 3600 / sp.WATCH_MIN * 0.93
+    assert len(w.st["sent"]) <= 3600 / sp.WATCH_MIN + 1                       # file trạng thái không phình
 
 
 def test_home_watch_waits_as_long_as_the_faucet_asks_even_across_runs():
@@ -781,15 +781,16 @@ def test_home_watch_sends_only_while_the_faucet_is_open():
     w = _World([(100, 220), (700, 790)], headers={"Retry-After": "27"})
     w.run()
     first, second = [a for a, _, _ in w.sent if a < 400], [a for a, _, _ in w.sent if a > 400]
-    assert all(o for _, _, o in w.sent) and len(first) >= 4 and len(second) >= 3
-    assert {b - a for x in (first, second) for a, b in zip(x, x[1:])} == {27.0}
+    assert all(o for _, _, o in w.sent) and len(first) >= 2 and len(second) >= 2
+    assert {b - a for x in (first, second) for a, b in zip(x, x[1:])} == {float(sp.WATCH_MIN)}
     assert len({n for _, n, _ in w.sent}) == 1                                # cùng một chữ ký
 
 
 def test_home_watch_waits_exactly_what_each_busy_answer_asks():
     busy = {"reason": "faucet_busy", "queue": "busy"}
-    for ans, hint, gap in [((503, busy), "22", 22), ((503, busy), "36", 36), ((503, busy), "90", 90), ((503, busy), "1", 10), ((503, busy), None, 20),
-                           ((503, {"reason": "indexer_unavailable"}), "27", 27), ((502, None), None, 20)]:
+    # 30/12: cách nhau ít nhất WATCH_MIN = 60 giây, lâu hơn nếu faucet hẹn
+    for ans, hint, gap in [((503, busy), "22", 60), ((503, busy), "36", 60), ((503, busy), "90", 90), ((503, busy), "1", 60), ((503, busy), None, 60),
+                           ((503, {"reason": "indexer_unavailable"}), "27", 60), ((502, None), None, 60)]:
         w = _World([(0, 10 ** 9)], answer=ans, headers={"Retry-After": hint} if hint else {})
         w.run()
         ts = [a for a, _, _ in w.sent]
@@ -838,7 +839,7 @@ def test_home_main_sends_sync_in_its_window_by_default_and_the_env_can_bring_the
     monkeypatch.setenv("FLOP_FAUCET_SYNC", "off")
     monkeypatch.setenv("FLOP_FAUCET_KEEP_CLAIM", "on")
     sp.main(["--file", str(f)])
-    assert seen == [(False, (60, 660), True, False), (True, None, False, True)]
+    assert seen == [(True, None, True, False), (True, None, False, True)]     # 30/12: mặc định canh liên tục, gửi đồng bộ
 
 
 # --- máy nhà gửi đồng bộ (26/12) -----------------------------------------------------------------------------------
@@ -981,13 +982,13 @@ def test_home_keeps_the_same_claim_through_502_until_it_is_paid():
         outs.append(w.run())
         assert len(outs) < 5
         w.t = max(w.t, float(w.st.get("next_ts") or 0))
-    assert len(outs) == 2 and outs[-1].startswith("claimed-async:finalized")                       # qua cả hai lượt lịch
+    assert len(outs) == 3 and outs[-1].startswith("claimed-async:finalized")                       # 60 giây một lần: qua ba lượt lịch
     assert len({n for _, n, _ in w.sent}) == 1 and len(w.sent) == 50
     assert "receipt" not in w.st and "bare502" not in w.st and "pending" not in w.st
     assert not any("SECRET" in m for m in w.logs)
     gaps = [b[0] - a[0] for a, b in zip(w.sent[1:], w.sent[2:])]
     assert min(gaps) >= 28                                                                         # không gửi sớm hơn giờ faucet hẹn
-    assert sum(b - a < sp.RECEIPT_EVERY for a, b in zip(w.asked, w.asked[1:])) <= 1                # chỉ lúc sang lượt mới
+    assert sum(b - a < sp.RECEIPT_EVERY for a, b in zip(w.asked, w.asked[1:])) <= len(outs) - 1    # chỉ lúc sang lượt mới
 
 
 def test_home_drops_the_claim_only_after_six_hours_of_502():

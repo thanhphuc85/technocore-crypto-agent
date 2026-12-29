@@ -71,14 +71,18 @@ BUSY_WAIT = 1200
 # đồng bộ 26/12 09:23Z - 27/12 08:51Z: 10 đơn được nhận, 4 có tiền (41 FLOP / 23,5 giờ); async + giữ đơn 27/12 08:51Z - 28/12 03:37Z:
 # ~10 lần được nhận, 1 có tiền (10 FLOP / 19 giờ). Muốn chạy kiểu kia: trên máy FLOP_FAUCET_CLAIM_WINDOW=all, FLOP_FAUCET_SYNC=off,
 # FLOP_FAUCET_KEEP_CLAIM=on.
-HOME_WINDOW = "1-11"
+# 30/12 (chủ ví: "xin faucet giống github.com/QuyTu9868/Flop_network, chỉ chạy ở máy nhà, tắt làn github"): CHỈ MÁY NHÀ, CANH LIÊN TỤC
+# ("all"), gửi đồng bộ, mỗi lần gửi cách nhau ít nhất WATCH_MIN = 60 giây (như vòng `node farm.mjs; sleep 60` của họ), lâu hơn nếu faucet hẹn.
+# Khác họ: vẫn chỉ gửi khi /limits báo đang nhận đơn. Làn Actions TẮT (Variable FLOP_FAUCET_AGENT_CLAIM=off). Về lại hai làn so le:
+# HOME_WINDOW = "1-11", WATCH_MIN = 10, FLOP_FAUCET_AGENT_CLAIM=on.
+HOME_WINDOW = "all"
 WATCH_SEC = 1150                   # xong trước lượt lịch sau đúng 20 phút (tác vụ 5 phút một lần, bỏ qua khi lượt cũ còn chạy)
 WATCH_POLL_SEC = 5                  # chủ ví 25/12 (trước 15): faucet đóng thì đọc /limits mỗi 5 giây để gửi sớm khi mở lại; chỉ đọc, KHÔNG gửi thêm đơn
 # 25/12 chiều (chủ ví): faucet còn mở thì cứ gửi tiếp, mỗi lần chờ đúng số giây faucet hẹn (thường 20-36), KHÔNG còn trần số lần mỗi 20 phút.
 # Không hẹn: PAUSE_SEC. Hẹn dưới WATCH_MIN: WATCH_MIN (khoảng nghỉ mỗi IP faucet công bố, ipCooldownMs). Dày hơn các mức từng bị Cloudflare chặn
 # (31 lần / 20 phút ngày 02/12, 22 lần / 18 phút ngày 03/12): bị 429 thì nghỉ đúng giờ được hẹn (thường 1 giờ) rồi mới gửi lại; số lần
 # gửi trong giờ gần nhất được ghi vào nhật ký để biết ngưỡng.
-WATCH_MIN = 10
+WATCH_MIN = 60                     # 30/12 (trước 10): ~60 lần gửi / giờ khi faucet mở, dưới mức 96 / giờ từng gửi không bị chặn (25/12)
 WATCH_TRIES = 200                  # chỉ để vòng lặp có điểm dừng; WATCH_SEC / WATCH_MIN = 115 lần là hết giờ trước
 SENT_KEEP = 3600                   # nhớ giờ các lần gửi trong 1 giờ gần nhất
 WATCH_RETRY = 240                  # đọc lỗi / chưa chi đủ: lượt lịch kế (5 phút) xem lại
@@ -599,6 +603,8 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             pause, why = fac.busy_pause(wait)             # đúng giờ faucet hẹn, ít nhất 20 giây
             if watch and wait is not None:
                 pause = max(wait, WATCH_MIN)                # đúng số giây faucet hẹn
+            elif watch:
+                pause = max(pause, WATCH_MIN)               # không hẹn: vẫn cách nhau WATCH_MIN
             log(f"[{i + 1}{'' if watch else f'/{tries}'}] faucet bận ({st} {detail}) — chờ {pause}s ({why}), {swap or 'giữ nguyên nonce'}")
             last_wait = wait or 0
             if watch:
