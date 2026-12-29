@@ -493,34 +493,40 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
 
     # Yêu cầu trước CHƯA có kết quả cuối (5xx/mạng, nonce còn giữ): faucet có thể đã chuyển tiền dù trả lỗi.
     # Kiểm on-chain: có khoản người khác chuyển vào ví từ lúc tạo nonce (nonce = mili giây lúc tạo) -> coi là đã nhận.
+    def paid_late(nonce):
+        """(kết quả done(...) nếu tiền của `nonce` đã vào ví, đã đọc được giao dịch của ví chưa)."""
+        if grants_fn is None or not str(nonce).isdigit():
+            return None, False
+        born = int(nonce) // 1000
+        known = {c.get("tx") for c in rec.get("claims") or [] if isinstance(c, dict)}
+        try:
+            txs = grants_fn(address)
+            gs = incoming_grants(txs, address)
+        except Exception:
+            return None, False
+        hit = sorted((g for g in gs if g["ts"] >= born - 120 and g["tx"] and g["tx"] not in known
+                      and MIN_GRANT <= g["amount"] <= MAX_AMOUNT), key=lambda g: g["ts"])
+        if not hit:
+            return None, isinstance(txs, list)
+        g = hit[0]
+        for k in ("receipt", "bare502", "sync_502"):
+            rec.pop(k, None)
+        rec["nonce"] = None
+        rec["last_ok_ts"] = g["ts"]
+        rec.setdefault("claims", []).append({"ts": g["ts"], "amount": g["amount"], "tx": g["tx"], "tier": "onchain"})
+        return done("claimed-onchain", retry=REFILL_RETRY,
+                    alert=(f"✅ Faucet testnet: phản hồi lỗi nhưng {g['amount']:g} FLOP đã vào ví "
+                           f"{address[:8]}…{address[-4:]} (tx {g['tx'][:18]}…) — ghi nhận.")), True
+
     pend = str(rec.get("nonce") or "")
-    wallet_read = False                                # đã đọc được giao dịch của ví trong lượt này (chưa thấy tiền về)
     if pend:
         try:
             born = int(pend) // 1000
         except ValueError:
             born = None
-        if grants_fn is not None and born is not None:
-            known = {c.get("tx") for c in rec.get("claims") or [] if isinstance(c, dict)}
-            try:
-                txs = grants_fn(address)
-                gs = incoming_grants(txs, address)
-                wallet_read = isinstance(txs, list)
-            except Exception:
-                gs = []
-            hit = sorted((g for g in gs if g["ts"] >= born - 120 and g["tx"] and g["tx"] not in known
-                          and MIN_GRANT <= g["amount"] <= MAX_AMOUNT), key=lambda g: g["ts"])
-            if hit:
-                g = hit[0]
-                rec["nonce"] = None
-                rec.pop("receipt", None)
-                rec.pop("bare502", None)
-                rec["last_ok_ts"] = g["ts"]
-                rec.setdefault("claims", []).append({"ts": g["ts"], "amount": g["amount"], "tx": g["tx"],
-                                                     "tier": "onchain"})
-                return done("claimed-onchain", retry=REFILL_RETRY,
-                            alert=(f"✅ Faucet testnet: phản hồi lỗi nhưng {g['amount']:g} FLOP đã vào ví "
-                                   f"{address[:8]}…{address[-4:]} (tx {g['tx'][:18]}…) — ghi nhận."))
+        got, wallet_read = paid_late(pend)             # wallet_read: đọc được giao dịch của ví mà chưa thấy tiền về
+        if got is not None:
+            return got
         s502 = rec.get("sync_502")
         if (isinstance(s502, list) and len(s502) == 2 and s502[0] == pend and wallet_read and not rec.get("receipt")
                 and now_i - s502[1] >= RENEW_AFTER):
@@ -697,7 +703,21 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         return _new_nonce(rec, t_now())
 
     sig_tries = 0
+    recheck = 0
     while sig_tries < 2:
+        # Đơn bị giữ tới hết giờ chờ rồi faucet bỏ mà không báo (29/12, chủ ví): đủ TIMEOUT_RENEW giây, ví đọc được mà chưa
+        # có tiền thì ký nonce mới NGAY trong đợt; trước đó phải đợi tới đợt sau (10-17 phút).
+        s502 = rec.get("sync_502")
+        if (isinstance(s502, list) and len(s502) == 2 and rec.get("nonce") and s502[0] == rec["nonce"]
+                and not rec.get("receipt") and t_now() >= max(recheck, s502[1] + RENEW_AFTER)):
+            recheck = t_now() + RENEW_AFTER              # không đọc được ví: giữ nonce, một phút sau xem lại
+            got, wallet_read = paid_late(rec["nonce"])
+            if got is not None:
+                return got
+            if wallet_read:
+                log(f"[claim] đơn bị giữ quá {TIMEOUT_RENEW // 60} phút mà ví chưa có tiền — ký nonce mới")
+                rec["nonce"] = None
+                rec.pop("sync_502", None)
         shut = wait_open(lambda: http_get(f"{base}/limits"), nap, can_wait, log) if tries > 1 else ""
         if shut:                                 # đóng tới hết khung: không gửi, giữ nonce (nếu có) cho đợt kế
             log(f"[claim] faucet vẫn đóng ({shut}) — hết đợt, đã gửi {sent_n} lần")
