@@ -110,6 +110,10 @@ KEEP_NONCE_AGE = SHARED_BLOCK + HOLD_502_SEC      # giữ một số tối đa c
 # Đơn đồng bộ hết giờ chờ (faucet giữ kết nối rồi không trả lời): giữ nonce trong đợt; sau ngần này giây mà ví đọc được vẫn
 # chưa có tiền thì ký nonce mới. Giữ mãi thì làn kia lọt cửa với nonce cao hơn là nó vô dụng (26/12: giữ 3 giờ, nhận 409).
 TIMEOUT_RENEW = 300
+# Không đọc được ví (explorer hỏng): đợi thêm UNREAD_EXTRA giây rồi cũng đổi. 29/12: explorer 503, máy nhà giữ nonce 00:24 qua hai
+# đợt trong khi làn kia đã gửi 00:31 -> 01:10 lọt cửa thì nhận 409. Tiền (nếu có) về trong ~5 phút; faucet tự chặn trả hai lần
+# (cần chi mới từ lần nhận gần nhất). 600 giây tính từ lúc hết giờ chờ = kịp đầu đợt kế của máy nhà.
+UNREAD_EXTRA = 300
 # GỬI ĐỒNG BỘ (FLOP_FAUCET_SYNC=on, 26/12): không kèm "async", faucet giữ kết nối tới khi có kết quả nên không qua làn biên
 # nhận. Lý do thử: 24-26/12 đơn async được nhận 23 lần chỉ 3 lần có tiền, trong khi faucet vẫn trả ~200 ví mỗi 2 phút.
 # Hết giờ chờ / mất phản hồi = chưa rõ -> gửi lại CÙNG nonce (llms.txt). 502 không kèm lý do -> dừng đợt, lượt sau đọc ví:
@@ -132,6 +136,12 @@ def sync_claims() -> bool:
 
 def keep_claim() -> bool:
     return os.environ.get("FLOP_FAUCET_KEEP_CLAIM", "").strip().lower() in ("1", "true", "on", "yes")
+
+
+def renew_due(s502, nonce, now: float, wallet_read: bool) -> bool:
+    """Đơn đồng bộ `nonce` chưa rõ kết quả (`s502` = [nonce, mốc]) đã đủ lâu để thay bằng đơn mới?"""
+    return (isinstance(s502, list) and len(s502) == 2 and s502[0] == nonce
+            and now - s502[1] >= RENEW_AFTER + (0 if wallet_read else UNREAD_EXTRA))
 
 
 def bare_502(rec: dict, now: float) -> bool:
@@ -528,9 +538,8 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         if got is not None:
             return got
         s502 = rec.get("sync_502")
-        if (isinstance(s502, list) and len(s502) == 2 and s502[0] == pend and wallet_read and not rec.get("receipt")
-                and now_i - s502[1] >= RENEW_AFTER):
-            log("[claim] đơn đồng bộ gặp 502 / hết giờ chờ, ví chưa có tiền — ký nonce mới")
+        if not rec.get("receipt") and renew_due(s502, pend, now_i, wallet_read):
+            log(f"[claim] đơn đồng bộ gặp 502 / hết giờ chờ, {'ví chưa có tiền' if wallet_read else 'không đọc được ví'} — ký nonce mới")
             rec["nonce"] = None
         if born is not None and now_i - born > (KEEP_NONCE_AGE if keep else NONCE_MAX_AGE):
             rec["nonce"] = None                        # quá lâu không có kết quả cuối: nonce mới (faucet chặn trả 2 lần)
@@ -714,8 +723,8 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
             got, wallet_read = paid_late(rec["nonce"])
             if got is not None:
                 return got
-            if wallet_read:
-                log(f"[claim] đơn bị giữ quá {TIMEOUT_RENEW // 60} phút mà ví chưa có tiền — ký nonce mới")
+            if renew_due(s502, rec["nonce"], t_now(), wallet_read):
+                log(f"[claim] đơn bị giữ quá {TIMEOUT_RENEW // 60} phút, {'ví chưa có tiền' if wallet_read else 'không đọc được ví'} — ký nonce mới")
                 rec["nonce"] = None
                 rec.pop("sync_502", None)
         shut = wait_open(lambda: http_get(f"{base}/limits"), nap, can_wait, log) if tries > 1 else ""

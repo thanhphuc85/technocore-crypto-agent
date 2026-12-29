@@ -376,13 +376,12 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         state.setdefault("used", []).append(state["pending"])      # giữ quá lâu (faucet cứ nói "đang chờ" / bận) mà ví vẫn chưa có tiền: thôi
         _forget(state)
     s502 = state.get("sync_502")
-    if (isinstance(s502, list) and len(s502) == 2 and txs is not None and not state.get("receipt")
-            and state.get("pending") == s502[0] and now - s502[1] >= RENEW_AFTER
+    if (state.get("pending") and not state.get("receipt") and fac.renew_due(s502, state["pending"], now, txs is not None)
             and pick(doc, {**state, "pending": None, "used": [*(state.get("used") or []), s502[0]]}, now, lead) is not None):
-        state.setdefault("used", []).append(s502[0])          # ví đọc được mà chưa có tiền: chữ ký đó hỏng, dùng cái mới hơn
+        state.setdefault("used", []).append(s502[0])          # đủ lâu mà ví chưa có tiền / không đọc được: dùng cái mới hơn
         for k in ("pending", "busy_nonce", "sync_502"):
             state.pop(k, None)
-        log("đơn đồng bộ gặp 502 / hết giờ chờ, ví chưa có tiền — dùng chữ ký mới hơn")
+        log(f"đơn đồng bộ gặp 502 / hết giờ chờ, {'ví chưa có tiền' if txs is not None else 'không đọc được ví'} — dùng chữ ký mới hơn")
     # Nonce dở mới chỉ bị báo đầy ở cổng (chưa tới faucet): đổi sang chữ ký mới nhất. Giữ mãi thì làn kia lọt cửa với nonce
     # cao hơn là nó thành vô dụng: 26/12 giữ nonce 14:24 tới 16:29, lần duy nhất lọt cửa nhận 409 nonce_reused.
     old = state.get("pending")

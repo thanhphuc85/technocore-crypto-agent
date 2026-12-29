@@ -1075,7 +1075,8 @@ def test_sync_timeout_then_edge_busy_signs_a_new_nonce_next_burst_when_the_walle
     rec, s0 = go({}, NOW, [None, edge], lambda a: [])
     assert s0[0] == s0[1] == rec["nonce"]
     ok = (200, {"success": True, "txHash": "0xabc", "amount": 10}, {})
-    for now, grants, fresh in ((NOW + 1200, lambda a: [], True), (NOW + 1200, unread, False), (NOW + 120, lambda a: [], False)):
+    for now, grants, fresh in ((NOW + 1200, lambda a: [], True), (NOW + 120, lambda a: [], False),
+                               (NOW + 400, unread, False), (NOW + 700, unread, True)):       # không đọc được ví: đợi 10 phút
         _, s1 = go({**rec, "next_ts": 0}, now, [ok], grants)
         assert (int(s1[0]) > int(s0[0])) is fresh and (s1[0] == s0[0]) is not fresh
 
@@ -1118,6 +1119,13 @@ def test_a_held_claim_keeps_its_nonce_in_the_burst_while_the_wallet_cannot_be_re
     _, _, seen, _ = _held_burst(monkeypatch, unread)
     assert len({n for _, n in seen}) == 1
     assert calls and all(b - a >= fac.RENEW_AFTER for a, b in zip(calls, calls[1:]))         # không hỏi explorer dồn dập
+
+
+def test_an_unreadable_wallet_only_delays_the_new_nonce_by_five_minutes():
+    s = ["7", 1000]
+    for age, read, due in ((59, True, False), (60, True, True), (60, False, False), (359, False, False), (360, False, True)):
+        assert fac.renew_due(s, "7", 1000 + age, read) is due
+    assert not fac.renew_due(s, "8", 9e9, True) and not fac.renew_due(None, "7", 9e9, True)
 
 
 def test_a_held_claim_that_was_paid_ends_the_burst_without_a_new_claim(monkeypatch):
