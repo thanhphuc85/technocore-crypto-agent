@@ -1124,3 +1124,77 @@ def test_two_lanes_never_kill_each_others_claim_for_five_hours_of_502(monkeypatc
                                 http_get_receipt=lambda u, r: (502, None, {}), sleep=lambda s: None, log=lambda m: None)
     assert codes.count(202) > 10 and codes.count(409) <= 1                               # chỉ đơn kiểu cũ bị từ chối
     assert len(taken) == 1 and gh["nonce"] == home["pending"] == str(top[0])
+
+
+# --- 30/12: chữ ký 5 phút một cái, thay đơn bị giữ ngay trong đợt ----------------------------------------------------
+def test_presign_every_5_minutes_keeps_the_old_20_minute_slots(tmp_path):
+    s = ps.every_slots(5).split(",")
+    assert len(s) == 288 and s[:3] == ["00:04", "00:09", "00:14"] and s[-1] == "23:59"
+    assert {"00:04", "00:24", "00:44", "13:24"} <= set(s)
+    for bad in (0, 7, 61):
+        try:
+            ps.every_slots(bad)
+            assert False, bad
+        except ValueError:
+            pass
+    out = tmp_path / "p.json"
+    assert ps.main(["--expect", ADDR, "--days", "2", "--every", "5", "--out", str(out), "--start", "2026-11-29"],
+                   prompt=lambda p: SEED, get=_get, now=DAY0) == 0
+    c = json.loads(out.read_text(encoding="utf-8"))["claims"]
+    assert len(c) == 576 and {b["not_before"] - a["not_before"] for a, b in zip(c, c[1:])} == {300}
+    assert c[0]["not_before"] == DAY0 + 4 * 60
+    assert ps.main(["--expect", ADDR, "--every", "7", "--out", str(out)], prompt=lambda p: SEED, get=_get, now=DAY0) == 1
+
+
+class _Held(_World):
+    """Máy nhà canh liên tục, gửi đồng bộ: lần gửi thứ `held` bị faucet giữ 100 giây rồi hết giờ chờ, còn lại báo bận."""
+
+    def __init__(self, doc, txs=lambda t: [], held=1):
+        super().__init__([(0, 10 ** 9)])
+        self.doc, self.txs, self.held = doc, txs, held
+
+    def post(self, url, body):
+        self.sent.append((self.t - W0, body["nonce"], True))
+        if len(self.sent) == self.held:
+            self.t += 100
+            raise type("ReadTimeout", (Exception,), {})()
+        return 503, {"reason": "faucet_busy", "queue": "busy"}, {}
+
+    def run(self):
+        return sp.run(self.doc, self.st, self.t, get=self.get, post=self.post, txs_fn=lambda a: self.txs(self.t - W0),
+                      spend_fn=lambda a, t: 1.0, sleep=self.sleep, log=self.logs.append, clock=lambda: self.t, watch=True,
+                      sync=True, save=lambda: None)
+
+
+def _every5():
+    return ps.build(KEY, ADDR, GEN, ps.slot_times("2026-11-29", 2, ps.every_slots(5)))
+
+
+def test_home_replaces_a_held_claim_five_minutes_later_in_the_same_watch():
+    w = _Held(_every5())
+    w.run()
+    old = w.sent[0][1]
+    new = [(a, n) for a, n, _ in w.sent if n != old]
+    assert new and 100 + fac.TIMEOUT_RENEW <= new[0][0] <= 100 + fac.TIMEOUT_RENEW + 2 * sp.WATCH_MIN
+    assert len({n for _, n in new}) == 1 and int(new[0][1]) > int(old) and old in w.st["used"]
+    assert sum("dùng chữ ký mới hơn" in m for m in w.logs) == 1
+
+
+def test_home_waits_ten_minutes_before_replacing_when_the_wallet_cannot_be_read():
+    w = _Held(_every5(), txs=lambda t: None)
+    w.run()
+    old = w.sent[0][1]
+    first_new = min(a for a, n, _ in w.sent if n != old)
+    assert 100 + fac.TIMEOUT_RENEW + fac.UNREAD_EXTRA <= first_new <= 100 + fac.TIMEOUT_RENEW + fac.UNREAD_EXTRA + 2 * sp.WATCH_MIN
+
+
+def test_home_keeps_a_held_claim_while_no_newer_signature_exists():
+    w = _Held(_doc())                                   # chữ ký cũ: mỗi giờ một cái
+    w.run()
+    assert len({n for _, n, _ in w.sent}) == 1
+
+
+def test_home_stops_when_the_held_claim_is_paid_meanwhile():
+    w = _Held(_every5(), txs=lambda t: [_grant(int(W0 + 200))] if t >= 200 else [])
+    assert w.run() == "claimed-late"
+    assert len({n for _, n, _ in w.sent}) == 1 and "pending" not in w.st
