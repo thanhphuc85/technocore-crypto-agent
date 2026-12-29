@@ -11,6 +11,9 @@ Faucet chỉ cần chữ ký trên `flop-faucet-agent/v1|<genesis>|<địa chỉ
 
 Cách chạy (từ thư mục repo, mỗi tháng một lần):
   python tools/presign_faucet.py --expect <địa chỉ ví agent>
+30/12 (chủ ví): ký DÀY, 5 phút một chữ ký (phút 04, 09, 14, ... 59 mỗi giờ, gồm cả các khung :04/:24/:44 cũ), để máy nhà thay
+đơn bị faucet giữ mà không trả sau ~5 phút thay vì đợi khung 20 phút kế tiếp:
+  python tools/presign_faucet.py --expect <địa chỉ ví agent> --every 5 --days 90
 Ra: %USERPROFILE%\\.flop-faucet\\faucet_presigned.json (đổi bằng --out). Gửi tự động: tools/send_presigned_claim.py.
 """
 import argparse
@@ -34,6 +37,13 @@ from claim_faucet import http_get, read_seed  # noqa: E402
 
 DEFAULT_SLOTS = ",".join(f"{h:02d}:05" for h in range(24))
 DEFAULT_DIR = Path(os.environ.get("USERPROFILE") or Path.home()) / ".flop-faucet"
+
+
+def every_slots(minutes: int, offset: int = 4) -> str:
+    """Khung HH:MM cách nhau `minutes` phút, bắt đầu từ phút `offset` của mỗi giờ (5 -> 00:04, 00:09, ..., 23:59)."""
+    if not 1 <= minutes <= 60 or 60 % minutes:
+        raise ValueError("--every phải chia hết 60 (1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60)")
+    return ",".join(f"{h:02d}:{m:02d}" for h in range(24) for m in range(offset % minutes, 60, minutes))
 
 
 def slot_times(start_day: str, days: int, slots: str) -> list:
@@ -63,12 +73,19 @@ def main(argv=None, *, prompt=None, get=http_get, now=None):
     ap.add_argument("--expect", required=True, help="địa chỉ SS58 của ví agent; seed phải suy ra đúng địa chỉ này")
     ap.add_argument("--days", type=int, default=30)
     ap.add_argument("--slots", default=DEFAULT_SLOTS, help="giờ UTC mỗi ngày, HH:MM ngăn dấu phẩy")
+    ap.add_argument("--every", type=int, default=None, help="ký mỗi N phút (thay --slots), ví dụ 5")
     ap.add_argument("--start", default=None, help="ngày UTC bắt đầu YYYY-MM-DD (mặc định hôm nay)")
     ap.add_argument("--out", default=str(DEFAULT_DIR / "faucet_presigned.json"))
     args = ap.parse_args(argv)
     if not 1 <= args.days <= 92:
         print("--days phải trong 1..92")
         return 1
+    if args.every is not None:
+        try:
+            args.slots = every_slots(args.every)
+        except ValueError as e:
+            print(e)
+            return 1
     status, chain = get(f"{fac.base_url()}/chain")
     gen = str((chain or {}).get("genesisHash") or "").lower() if isinstance(chain, dict) else ""
     if status != 200 or (chain or {}).get("network") != "testnet" or gen != fac.expected_genesis():

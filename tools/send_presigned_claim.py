@@ -125,6 +125,7 @@ SPEND_WAIT = 900
 REFILL_MIN_SPEND = fac.REFILL_MIN_SPEND
 
 
+PAID = object()                     # renew_mid_burst: tiền của đơn bị giữ đã về ví
 RESEND = "resend-same-claim"        # follow_receipt(keep=True): chưa có kết quả cuối, giữ biên nhận và gửi lại ĐÚNG đơn cũ
 RECEIPT_EVERY = 60                 # đang giữ đơn: hỏi biên nhận + xem ví mỗi phút, xen giữa các lần gửi lại
 
@@ -483,6 +484,32 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
     shut = ""
     poll_at = t_now() + RECEIPT_EVERY                    # đang giữ đơn: lần hỏi biên nhận kế tiếp
     held = False                                        # faucet từng giữ kết nối tới hết giờ chờ: tiền có thể đang về
+    recheck = 0                                         # lần xem ví kế tiếp để thay đơn bị giữ (renew_mid_burst)
+
+    def renew_mid_burst():
+        """30/12 (chủ ví): đơn đồng bộ bị giữ tới hết giờ chờ mà không ra tiền -> thay NGAY trong đợt bằng chữ ký mới hơn
+        (fac.renew_due: 5 phút khi ví đọc được mà chưa có tiền, 10 phút khi không đọc được). Chưa có chữ ký mới hơn: giữ."""
+        nonlocal recheck
+        s502 = state.get("sync_502")
+        if not (sync and not state.get("receipt") and isinstance(s502, list) and len(s502) == 2
+                and s502[0] == c["nonce"] and t_now() >= max(recheck, s502[1] + RENEW_AFTER)):
+            return None
+        recheck = t_now() + RENEW_AFTER
+        if late_grant():
+            return PAID
+        if not fac.renew_due(s502, c["nonce"], t_now(), txs_fn(addr) is not None):
+            return None
+        newer = pick(doc, {**state, "pending": None, "used": [*(state.get("used") or []), c["nonce"]]}, t_now())
+        if newer is None:
+            return None
+        state.setdefault("used", []).append(c["nonce"])
+        for k in ("busy_nonce", "sync_502", "maybe_in"):
+            state.pop(k, None)
+        state["pending"] = newer["nonce"]
+        save()
+        log(f"đơn bị giữ quá {fac.TIMEOUT_RENEW // 60} phút mà chưa có tiền — dùng chữ ký mới hơn")
+        return newer
+
     tries = WATCH_TRIES if watch else TRIES
     for i in range(tries):
         if held and late_grant():
@@ -490,6 +517,14 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             _forget(state)
             log("tiền đã về ví sau lần faucet giữ kết nối — dừng, không gửi nữa")
             return "claimed-late"
+        fresh = renew_mid_burst()
+        if fresh is PAID:
+            state.setdefault("used", []).append(c["nonce"])
+            _forget(state)
+            log("tiền của đơn bị giữ đã về ví — dừng, không gửi nữa")
+            return "claimed-late"
+        if fresh is not None:
+            c, resumed, queued = fresh, False, False
         if keep and state.get("receipt") and t_now() >= poll_at:
             if late_grant():
                 state.setdefault("used", []).append(c["nonce"])
