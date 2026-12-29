@@ -901,10 +901,27 @@ def test_home_sync_timeout_then_edge_busy_moves_on_next_burst_when_the_wallet_is
     old = s1[0]["nonce"]
     assert st["pending"] == old and {b["nonce"] for b in s1} == {old}
     ok = (200, {"success": True, "txHash": "0x9"})
-    for txs, fresh in ((lambda a: [], True), (lambda a: None, False)):          # không đọc được ví: giữ chữ ký cũ
+    for txs in (lambda a: [], lambda a: None):          # 29/12: explorer hỏng, giữ chữ ký cũ mãi -> 409 lúc lọt cửa
         s2, st2 = [], {**json.loads(json.dumps(st)), "next_ts": 0}
         sp.run(_doc(), st2, now + 3600, get=_get_async, post=_post([ok], s2), txs_fn=txs, sleep=lambda s: None, sync=True)
-        assert (int(s2[0]["nonce"]) > int(old)) is fresh and (s2[0]["nonce"] == old) is not fresh
+        assert int(s2[0]["nonce"]) > int(old) and old in st2["used"]
+
+
+def test_home_moves_to_the_next_signature_at_the_next_burst_even_when_the_wallet_cannot_be_read():
+    """29/12: đơn 00:24 bị giữ 00:28, làn kia đã gửi 00:31; đợt 00:41 phải dùng chữ ký 00:44 chứ không gửi lại 00:24."""
+    doc = _doc20()
+    burst = next(int(c["not_before"]) for c in doc["claims"] if int(c["not_before"]) >= G0) - 180                                      # đợt mở ở phút 1, khung chữ ký ở phút 4
+    st, s1, s2, t = {}, [], [], [0]
+    edge = (503, {"reason": "faucet_busy", "queue": "busy"})
+
+    def go(at, answers, sent):
+        t[0] = 0
+        return sp.run(doc, st, at, get=_get_async, txs_fn=lambda a: None, spend_fn=lambda a, x: None, log=lambda m: None, sync=True,
+                      sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: at + t[0], window=fac.claim_window("1-11"), post=_timeout_then(answers, sent))
+    go(burst, [edge] * 20 + [type("ReadTimeout", (Exception,), {})()] + [edge] * 40, s1)
+    st["next_ts"] = 0
+    go(burst + 1200, [(200, {"success": True, "txHash": "0x9"})], s2)
+    assert len(s1) > 21 and int(s2[0]["nonce"]) > int(s1[-1]["nonce"])
 
 
 def test_home_sync_is_on_unless_switched_off_and_waits_long_enough(monkeypatch):
