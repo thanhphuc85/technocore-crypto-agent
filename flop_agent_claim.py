@@ -46,13 +46,14 @@ BUSY_RETRY = 300
 # ĐỢT GỬI KHI BẬN (FLOP_FAUCET_BUSY_TRIES > 1): gửi lại trong cùng lượt. Cách nhau 20 giây, đợt kế 20 phút tính từ đầu đợt,
 # hai làn so le theo khung giờ. Tối đa 30 lần như máy nhà (26/12, trước 15): làn này gửi xong 15 lần ở phút 18–19 rồi bỏ trống ~2 phút cuối
 # khung 11–1; nay gửi tới hết khung (~22 lần), không lấn khung máy nhà. Faucet thường hẹn 21–36 giây, nên nhịp này
-# sớm hơn giờ hẹn vài giây (llms.txt: "wait `Retry-After`"); hẹn trên BUSY_HONOR_OVER giây là lời nhắc khác thường -> chờ đủ giờ hẹn.
+# sớm hơn giờ hẹn vài giây. TỪ 30/12 (chủ ví): CHỜ ĐÚNG GIỜ HẸN (llms.txt: "wait `Retry-After`"), không dưới BUSY_PAUSE_SEC;
+# mỗi đợt ~17 lần thay vì ~24. Về lại nhịp cũ: BUSY_HONOR_OVER = 60.
 # SÁT NGƯỠNG CHẶN: máy nhà 02–03/12 bị Cloudflare chặn 1 giờ khi 22 POST / ~18 phút và 32 POST / ~15 phút. Máy nhà gửi ~24 lần
 # mỗi 20 phút từ 25/12 tối chưa bị chặn. KHÔNG tăng nhịp thêm; bị 429 lại thì đặt FLOP_FAUCET_BUSY_TRIES về 15.
 BUSY_TRIES_MAX = 30
 # Nghỉ giữa hai lần gửi, cũng là mức tối thiểu (01/12 faucet hẹn 1 giây, làm theo thì lần thứ 4 bị Cloudflare chặn).
 BUSY_PAUSE_SEC = 20
-BUSY_HONOR_OVER = 60
+BUSY_HONOR_OVER = 0                 # hẹn trên ngần này giây thì chờ đủ giờ hẹn (trước 30/12: 60)
 BUSY_BURST_WAIT = 1200
 # Từ chối không kèm giờ chờ, theo lý do (mặc định REFUSE_MIN): `transfer_failed` "is final and unpaid: sign a higher
 # nonce" -> 15 phút; `agent_spend_missing` (lần nhận trước chưa chi cho miner) -> 2 giờ: agent thường chi ngay sau khi
@@ -199,7 +200,7 @@ def busy_pause(wait) -> tuple:
     """Nghỉ bao lâu trước lần gửi kế -> (giây, ghi chú cho log). `wait` = số giây faucet hẹn (None = không hẹn)."""
     if wait is None:
         return BUSY_PAUSE_SEC, "faucet không hẹn"
-    return (int(wait) if wait > BUSY_HONOR_OVER else BUSY_PAUSE_SEC), f"faucet hẹn {int(wait)}s"
+    return (max(BUSY_PAUSE_SEC, int(wait)) if wait > BUSY_HONOR_OVER else BUSY_PAUSE_SEC), f"faucet hẹn {int(wait)}s"
 
 
 # CANH LÚC FAUCET MỞ (chủ ví 23/12): trang faucet chỉ hiện "Open for agent claims" khi hàng đợi đang nhận, đã đọc được khối

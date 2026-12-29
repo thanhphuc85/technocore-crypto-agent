@@ -49,7 +49,7 @@ DEFAULT_FILE = Path(os.environ.get("USERPROFILE") or Path.home()) / ".flop-fauce
 EXPLORER = "https://testnet.flopscan.io"
 TRIES = 30                         # chủ ví 25/12 22h25 VN, trước 15; làn Actions cũng tối đa 30 từ 26/12 (fac.BUSY_TRIES_MAX). Khung 1-11 dừng
                                    # đợt trước: mỗi lần gửi mất ~23 giây kể cả chờ trả lời nên thực tế ~24 lần mỗi đợt
-PAUSE_SEC = fac.BUSY_PAUSE_SEC     # 20 giây một lần (chủ ví 25/12 tối); faucet hẹn trên 60 giây thì chờ đủ giờ hẹn; đợt mỗi 20 phút (khung giờ)
+PAUSE_SEC = fac.BUSY_PAUSE_SEC     # ít nhất 20 giây một lần; từ 30/12 chờ đúng số giây faucet hẹn (fac.busy_pause); đợt mỗi 20 phút (khung giờ)
 CLOSED_WAIT = 1800
 TRANSIENT_WAIT = 900
 # Faucet vẫn bận sau một đợt (tối đa TRIES lần, cách nhau PAUSE_SEC, dừng khi hết khung, ~9 phút): hẹn lại 20 phút tính từ ĐẦU đợt (chủ ví chọn 13/12 tối;
@@ -596,7 +596,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
                 log(f"bị chặn vì gửi dày: {len(recent_sends())} lần trong 1 giờ gần nhất — nghỉ {int(state['next_ts'] - t_now())}s")
             return "edge-rate-limited:429"
         if reason not in fac.FINAL_FAILURES and (st >= 500 or st == 0 or reason in ("retry_later", "indexer_unavailable", "grant_pending", "faucet_busy")):
-            pause, why = fac.busy_pause(wait)             # 20 giây; hẹn trên 60 giây thì chờ đủ giờ hẹn
+            pause, why = fac.busy_pause(wait)             # đúng giờ faucet hẹn, ít nhất 20 giây
             if watch and wait is not None:
                 pause = max(wait, WATCH_MIN)                # đúng số giây faucet hẹn
             log(f"[{i + 1}{'' if watch else f'/{tries}'}] faucet bận ({st} {detail}) — chờ {pause}s ({why}), {swap or 'giữ nguyên nonce'}")
