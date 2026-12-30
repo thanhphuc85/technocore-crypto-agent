@@ -130,12 +130,8 @@ DONE_STATES = ("included", "finalized")
 REFILL_RETRY = 1800
 SPEND_WAIT = 900
 REFILL_MIN_SPEND = fac.REFILL_MIN_SPEND
-# CHI HẾT RỒI MỚI XIN (30/12, chủ ví duyệt): faucet trả max(10, 2 x minerPaid ĐÃ CHỐT từ lần nhận trước), nên xin giữa chừng là được ít hơn. Ví còn
-# đủ mở phiên (>= CAN_SPEND) hoặc còn phiên đang chạy -> chưa xin, tối đa SPEND_HOLD giây tính từ lúc có tiền (phiên kẹt cọc / không có
-# miner thì vẫn xin). Không đọc được chain lẫn explorer -> xin như thường.
-CAN_SPEND = 3.5                    # FLOP: chừa 1,5 + phí ~1 + phiên nhỏ nhất 1 (agent, FLOP_DIRECT_FEE_RESERVE=1.5)
-SPEND_HOLD = 2 * 3600
-NEW_MONEY = 5.0                    # số dư tăng chừng này giữa hai lần xem = tiền mới về: tính giờ lại từ đầu
+# Chi hết rồi mới xin: luật chung của hai làn nằm ở flop_agent_claim.spend_hold.
+CAN_SPEND, SPEND_HOLD, spend_hold = fac.CAN_SPEND, fac.SPEND_HOLD, fac.spend_hold
 RPC_URLS = ("https://flop-testnet-rpc.publicnode.com", "https://testnet.flop.network/")
 
 
@@ -334,31 +330,13 @@ def open_sessions(address: str, now: float):
         r.raise_for_status()
         d = r.json()
         rows = d.get("data") if isinstance(d, dict) else d
-        return sum(1 for c in rows if str(c.get("status") or "") in ("open", "settling")
-                   and now - int(c.get("openedAt") or 0) / 1000 < SPEND_HOLD)
+        return fac.running_sessions(rows, now)
     except (requests.RequestException, ValueError, TypeError, AttributeError):
         return None
 
 
 def wallet_state(address: str, now: float) -> tuple:
     return free_balance(address), open_sessions(address, now)
-
-
-def spend_hold(state: dict, now: float, free, running) -> int:
-    """Còn phải chờ bao nhiêu giây cho ví chi xong (0 = xin được). Ghi mốc vào state["spending"] = [từ lúc nào, số dư lần xem trước]."""
-    if free is None and running is None:
-        return 0
-    if not ((free is not None and free >= CAN_SPEND) or running):
-        state.pop("spending", None)
-        return 0
-    try:
-        since, seen = (float(v) for v in state.get("spending"))
-    except (TypeError, ValueError):
-        since, seen = now, free if free is not None else 0.0
-    if since > now or (free is not None and free - seen >= NEW_MONEY):
-        since = now
-    state["spending"] = [int(since), free if free is not None else seen]
-    return max(0, int(since + SPEND_HOLD - now))
 
 
 def _load(path: Path, default):

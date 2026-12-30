@@ -473,17 +473,49 @@ def spend_short(rec: dict, address: str, now: float, grants_fn, spend_fn):
     return spent if spent is not None and spent < REFILL_MIN_SPEND else None
 
 
+# CHI HẾT RỒI MỚI XIN (30/12, chủ ví duyệt): faucet trả max(10, 2 x cọc của các phiên ĐÃ ĐƯỢC TRẢ từ lần nhận trước), nên xin giữa chừng là được ít hơn. Ví còn
+# đủ mở phiên (>= CAN_SPEND) hoặc còn phiên đang chạy -> chưa xin, tối đa SPEND_HOLD giây tính từ lúc có tiền (phiên kẹt cọc / không có
+# miner thì vẫn xin). Không đọc được chain lẫn explorer -> xin như thường.
+CAN_SPEND = 3.5                    # FLOP: chừa 1,5 + phí ~1 + phiên nhỏ nhất 1 (agent, FLOP_DIRECT_FEE_RESERVE=1.5)
+SPEND_HOLD = 2 * 3600
+NEW_MONEY = 5.0                    # số dư tăng chừng này giữa hai lần xem = tiền mới về: tính giờ lại từ đầu
+
+
+def running_sessions(rows, now: float) -> int:
+    """Số phiên mở trong SPEND_HOLD giây qua mà chưa chốt."""
+    return sum(1 for c in rows if str(c.get("status") or "") in ("open", "settling")
+               and now - int(c.get("openedAt") or 0) / 1000 < SPEND_HOLD)
+
+
+def spend_hold(state: dict, now: float, free, running) -> int:
+    """Còn phải chờ bao nhiêu giây cho ví chi xong (0 = xin được). Ghi mốc vào state["spending"] = [từ lúc nào, số dư lần xem trước]."""
+    if free is None and running is None:
+        return 0
+    if not ((free is not None and free >= CAN_SPEND) or running):
+        state.pop("spending", None)
+        return 0
+    try:
+        since, seen = (float(v) for v in state.get("spending"))
+    except (TypeError, ValueError):
+        since, seen = now, free if free is not None else 0.0
+    if since > now or (free is not None and free - seen >= NEW_MONEY):
+        since = now
+    state["spending"] = [int(since), free if free is not None else seen]
+    return max(0, int(since + SPEND_HOLD - now))
+
+
 def _trim(rec: dict) -> dict:
     rec["claims"] = list(rec.get("claims") or [])[-10:]
     return rec
 
 
 def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, grants_fn=None, http_get_receipt=None,
-             sleep=time.sleep, log=print, window=None, clock=None, spend_fn=None, halt=None):
+             sleep=time.sleep, log=print, window=None, clock=None, spend_fn=None, halt=None, wallet_fn=None):
     """Một lượt. `http_get(url) -> (status, json|None)`, `http_post(url, body) -> (status, json|None, headers)`.
     `grants_fn(address)` -> giao dịch explorer gần đây của ví (None = không kiểm on-chain).
     `http_get_receipt(url, receipt) -> (status, json|None, headers)` hỏi trạng thái làn async (None = không dùng async).
     `spend_fn(address, ts)` -> FLOP đã trả miner từ `ts` (None = không biết): chưa đủ để nạp lại thì không gửi.
+    `wallet_fn(address, now)` -> (số dư dùng được, số phiên đang chạy): ví còn chi được thì chưa xin (spend_hold).
     `sleep` / `log` chỉ dùng cho đợt gửi khi bận (FLOP_FAUCET_BUSY_TRIES > 1).
     `halt()` True = nơi gọi cần dừng đợt gửi sớm (phiên mua vừa xong): không gửi thêm, giữ rec sạch, hẹn lại sau HALT_RETRY.
     `window` (claim_window) = chỉ GỬI yêu cầu xin trong khung đó; `clock()` = giờ thật trong đợt (mặc định now + giây đã ngủ).
@@ -550,6 +582,13 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         short = spend_short(rec, address, now, grants_fn, spend_fn)
         if short is not None:
             return done(f"wait-spend:{short:.3f}", retry=SPEND_RETRY)
+    if wallet_fn is not None and not rec.get("receipt"):   # đơn đã được nhận thì theo tới cùng
+        free, running = wallet_fn(address, now)
+        left = spend_hold(rec, now, free, running)
+        if left:
+            shown = "?" if free is None else f"{float(free):.2f}"
+            return done(f"wait-spend-all: ví còn {shown} FLOP, {'?' if running is None else running} phiên đang chạy, "
+                        f"chờ tối đa {(left + 59) // 60} phút", retry=min(left, SPEND_RETRY))
 
     try:
         cs, chain = http_get(f"{base}/chain")
