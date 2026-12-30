@@ -132,6 +132,7 @@ SPEND_WAIT = 900
 REFILL_MIN_SPEND = fac.REFILL_MIN_SPEND
 # Chi hết rồi mới xin: luật chung của hai làn nằm ở flop_agent_claim.spend_hold.
 CAN_SPEND, SPEND_HOLD, spend_hold = fac.CAN_SPEND, fac.SPEND_HOLD, fac.spend_hold
+READ_TRIES = 3                      # explorer hay lỗi 503 một lần rồi đọc lại được ngay
 RPC_URLS = ("https://flop-testnet-rpc.publicnode.com", "https://testnet.flop.network/")
 
 
@@ -324,15 +325,19 @@ def free_balance(address: str):
 
 def open_sessions(address: str, now: float):
     """Số phiên của ví mở trong SPEND_HOLD giây qua mà chưa chốt; None = không đọc được."""
-    try:
-        r = requests.get(f"{EXPLORER}/api/compute-channels", params={"agent": address, "limit": "50"}, headers={"User-Agent": UA},
-                         timeout=20)
-        r.raise_for_status()
-        d = r.json()
-        rows = d.get("data") if isinstance(d, dict) else d
-        return fac.running_sessions(rows, now)
-    except (requests.RequestException, ValueError, TypeError, AttributeError):
-        return None
+    for i in range(READ_TRIES):
+        if i:
+            time.sleep(2 * i)
+        try:
+            r = requests.get(f"{EXPLORER}/api/compute-channels", params={"agent": address, "limit": "50"}, headers={"User-Agent": UA},
+                             timeout=20)
+            r.raise_for_status()
+            d = r.json()
+            rows = d.get("data") if isinstance(d, dict) else d
+            return fac.running_sessions(rows, now)
+        except (requests.RequestException, ValueError, TypeError, AttributeError):
+            continue
+    return None
 
 
 def wallet_state(address: str, now: float) -> tuple:

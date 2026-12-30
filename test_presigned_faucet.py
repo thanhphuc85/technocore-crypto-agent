@@ -1226,7 +1226,9 @@ def test_a_long_session_is_paid_before_the_claim_goes_out():
 
 def test_spend_hold_does_not_block_when_nothing_can_be_read_or_the_state_is_broken():
     st = {"spending": [500, 12.0]}
-    assert sp.spend_hold(st, 1000, None, None) == 0 and st == {"spending": [500, 12.0]}
+    assert sp.spend_hold({}, 1000, None, None) == 0
+    assert sp.spend_hold(st, 1000, None, None) == sp.SPEND_HOLD - 500 and st == {"spending": [500, 12.0]}   # đang chờ phiên: giữ như lần xem trước
+    assert sp.spend_hold(st, 500 + sp.SPEND_HOLD, None, None) == 0                                          # nhưng không quá hạn chờ
     assert sp.spend_hold({}, 1000, None, 0) == 0 and sp.spend_hold({}, 1000, 2.0, None) == 0
     assert sp.spend_hold({}, 1000, None, 1) == sp.SPEND_HOLD
     assert sp.spend_hold({"spending": "x"}, 1000, 9.0, 0) == sp.SPEND_HOLD
@@ -1253,6 +1255,31 @@ def test_home_follows_an_accepted_claim_even_with_money_in_the_wallet():
     out = sp.run(_doc(), st, now, get=_get_async, txs_fn=lambda a: [], sleep=lambda s: None, log=lambda m: None, post=_post([], []),
                  get_receipt=_poll([(200, {"status": "finalized", "txHash": "0x7"})], []), wallet_fn=lambda a, t: (50.0, 3))
     assert out.startswith("claimed-async")
+
+
+def test_an_unreadable_explorer_does_not_end_the_wait_for_running_sessions():
+    """30/12: explorer trả 503 khoảng 1/7 lần đọc; trước đây một lần lỗi là xin ngay giữa phiên, chỉ được mức sàn 10 FLOP."""
+    st = {}
+    assert sp.spend_hold(st, 1000, 12.2, 0) == sp.SPEND_HOLD
+    assert sp.spend_hold(st, 1300, 1.0, 2) == sp.SPEND_HOLD - 300
+    assert sp.spend_hold(st, 1600, 1.0, None) == sp.SPEND_HOLD - 600 and st["spending"][0] == 1000
+    assert sp.spend_hold(st, 1900, 1.0, 0) == 0 and "spending" not in st                    # đọc được: phiên đã chốt thì xin
+    assert sp.spend_hold(st, 2000, 1.0, None) == 0
+
+
+def test_open_sessions_reads_again_after_an_explorer_error(monkeypatch):
+    now, naps, codes = 1_700_000_000.0, [], [503, 200]
+    class R:
+        def __init__(self, code): self.status_code = code
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise sp.requests.HTTPError(str(self.status_code))
+        def json(self): return {"data": [{"status": "open", "openedAt": (now - 60) * 1000}]}
+    monkeypatch.setattr(sp.requests, "get", lambda *a, **k: R(codes.pop(0)))
+    monkeypatch.setattr(sp.time, "sleep", naps.append)
+    assert sp.open_sessions(ADDR, now) == 1 and naps == [2] and not codes
+    codes.extend([503] * sp.READ_TRIES)
+    assert sp.open_sessions(ADDR, now) is None and not codes
 
 
 def test_open_sessions_counts_only_recent_unsettled_ones(monkeypatch):

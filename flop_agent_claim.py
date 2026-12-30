@@ -493,9 +493,12 @@ def running_sessions(rows, now: float) -> int:
 
 def spend_hold(state: dict, now: float, free, running) -> int:
     """Còn phải chờ bao nhiêu giây cho ví chi xong (0 = xin được). Ghi mốc vào state["spending"] = [từ lúc nào, số dư lần xem trước]."""
-    if free is None and running is None:
+    # Explorer lỗi 503 khoảng 1/7 lần đọc (30/12). Đang chờ phiên mà không đọc được số phiên thì coi như phiên còn chạy (vẫn trong SPEND_HOLD);
+    # trước đây coi như hết phiên -> xin giữa chừng, chỉ được mức sàn.
+    waiting = running is None and isinstance(state.get("spending"), (list, tuple))
+    if free is None and running is None and not waiting:
         return 0
-    if not ((free is not None and free >= CAN_SPEND) or running):
+    if not ((free is not None and free >= CAN_SPEND) or running or waiting):
         state.pop("spending", None)
         return 0
     try:
