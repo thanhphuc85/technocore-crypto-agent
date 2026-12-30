@@ -82,7 +82,10 @@ BUSY_WAIT = 1200
 # 30/12 tối (chủ ví duyệt): (1) xin cả khi phiên đang chạy; (2) GIỮ ĐƠN qua 502 không lý do như llms.txt ("If ... its answer or body is lost, the
 # outcome is unknown: keep the nonce"), bỏ sau fac.HOLD_502_SEC. Trước đó đổi chữ ký sau 1-8 phút: 5 đơn được nhận sáng 30/12 đều bị bỏ như vậy.
 # Làn Actions phải đi cùng (KEEP_CLAIM=on, SYNC=off: hai làn chung một đơn), không thì số mới của nó làm hỏng đơn máy nhà đang giữ.
-HOME_WINDOW = "all"
+# 31/12 (chủ ví: "làm đi" = về lại cách 29/12, lần cuối còn ra tiền): khung 1-11, gửi ĐỒNG BỘ (biến FLOP_FAUCET_SYNC trên máy
+# phải khác off), không giữ đơn qua 502, 20 giây một lần (faucet hẹn trên 60 giây mới chờ đủ), gửi ngay khi mở. Làn Actions: SYNC=on,
+# KEEP_CLAIM=off, khung 11-1, mỗi làn một đơn riêng. Từ 30/12 00:11Z (async, giữ đơn, canh liên tục) tới 31/12 01:30Z: 0 lần ra tiền.
+HOME_WINDOW = "1-11"
 WATCH_SEC = 1150                   # xong trước lượt lịch sau đúng 20 phút (tác vụ 5 phút một lần, bỏ qua khi lượt cũ còn chạy)
 WATCH_POLL_SEC = 5                  # chủ ví 25/12 (trước 15): faucet đóng thì đọc /limits mỗi 5 giây để gửi sớm khi mở lại; chỉ đọc, KHÔNG gửi thêm đơn
 # 25/12 chiều (chủ ví): faucet còn mở thì cứ gửi tiếp, mỗi lần chờ đúng số giây faucet hẹn (thường 20-36), KHÔNG còn trần số lần mỗi 20 phút.

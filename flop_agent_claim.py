@@ -53,7 +53,7 @@ BUSY_RETRY = 300
 BUSY_TRIES_MAX = 30
 # Nghỉ giữa hai lần gửi, cũng là mức tối thiểu (01/12 faucet hẹn 1 giây, làm theo thì lần thứ 4 bị Cloudflare chặn).
 BUSY_PAUSE_SEC = 20
-BUSY_HONOR_OVER = 0                 # hẹn trên ngần này giây thì chờ đủ giờ hẹn (trước 30/12: 60)
+BUSY_HONOR_OVER = 60                # hẹn trên ngần này giây thì chờ đủ giờ hẹn; 31/12 chủ ví: về lại 60 như 29/12 (30/12: 0 = chờ đúng giờ hẹn)
 BUSY_BURST_WAIT = 1200
 # Từ chối không kèm giờ chờ, theo lý do (mặc định REFUSE_MIN): `transfer_failed` "is final and unpaid: sign a higher
 # nonce" -> 15 phút; `agent_spend_missing` (lần nhận trước chưa chi cho miner) -> 2 giờ: agent thường chi ngay sau khi
@@ -214,7 +214,8 @@ OPEN_POLL_SEC = 10
 # mình rơi vào đó, không lần nào ra tiền). Trong lúc chờ mà đóng lại thì lần mở kế gửi ngay, để cửa ngắn không bị lỡ mãi.
 # Tự đo /limits 30/12 15:42-15:54Z, 4 lần mở: mở 90-97 giây, hai lần mở cách nhau 141, 149 (và 274) giây; đơn rơi khỏi hàng từ giây ~116-133.
 # Chu kỳ 149 giây: đơn vào trước giây 29 là hết hạn; từ giây 30 tới 75 chỉ thêm ~165 đơn (< 200 chỗ) -> gửi quanh giây 35-45.
-OPEN_SETTLE_SEC = 35
+# 31/12 (chủ ví: về lại cách 29/12, ngày cuối còn ra tiền; từ khi chờ 35 giây: 159 lần gửi, 0 lần được nhận): 0 = gửi ngay khi mở.
+OPEN_SETTLE_SEC = 0
 HALT_RETRY = 30                    # đợt gửi bị cắt vì phiên mua đã xong -> lượt agent kế gửi tiếp
 
 
@@ -248,7 +249,7 @@ def wait_open(fetch, nap, can_wait, log, poll: int = OPEN_POLL_SEC) -> str:
             st, lim = 0, None
         why = closed_reason(lim) if st == 200 else ""
         if not why:
-            if said and not settled and st == 200 and can_wait(OPEN_SETTLE_SEC):
+            if OPEN_SETTLE_SEC > 0 and said and not settled and st == 200 and can_wait(OPEN_SETTLE_SEC):
                 log(f"[claim] faucet mở lại — chờ {OPEN_SETTLE_SEC}s rồi gửi")
                 said, settled = None, True
                 nap(OPEN_SETTLE_SEC)
