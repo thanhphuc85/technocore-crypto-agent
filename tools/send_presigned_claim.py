@@ -385,7 +385,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             last = max(last, got)
             state["last_ok_ts"] = last
     lead = LEAD_SEC if window is not None else 0
-    if keep and state.get("pending") and txs is not None and 0 < _nonce_int(state["pending"]) // 1000 < now - fac.KEEP_NONCE_AGE:
+    if keep and state.get("pending") and txs is not None and not (state.get("receipt") and state.get("bare502")) and 0 < _nonce_int(state["pending"]) // 1000 < now - fac.KEEP_NONCE_AGE:
         state.setdefault("used", []).append(state["pending"])      # giữ quá lâu (faucet cứ nói "đang chờ" / bận) mà ví vẫn chưa có tiền: thôi
         _forget(state)
     s502 = state.get("sync_502")
@@ -403,6 +403,8 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         state.setdefault("used", []).append(old)
         for k in ("pending", "busy_nonce"):
             state.pop(k, None)
+    if keep and old and old != state.get("maybe_in") and not state.get("receipt"):
+        state.pop("pending", None)                         # chưa lần nào tới faucet: tính lại số chung với làn Actions
     if last and now - last < fac.DAY and not state.get("pending"):
         spent = spend_fn(addr, last)
         if spent is not None and spent < REFILL_MIN_SPEND:
@@ -673,7 +675,7 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
                 state["nonce_floor"] = str(max(fl, _nonce_int(state.get("nonce_floor"))))
             theirs = next((x for x in doc.get("claims") or [] if isinstance(x, dict) and str(x.get("nonce")) == str(fl)), None)
             if keep and theirs is not None and str(fl) not in state["used"] and fac.shared_adopt(c["nonce"], fl, t_now()):
-                state["pending"] = theirs["nonce"]
+                state["pending"] = state["maybe_in"] = theirs["nonce"]   # faucet đã nhận số này
                 log("làn GitHub đã gửi đơn mới hơn — dùng chung số thứ tự của đơn đó")
                 if watch:
                     c, resumed = theirs, True
