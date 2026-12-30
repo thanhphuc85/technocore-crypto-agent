@@ -212,7 +212,9 @@ OPEN_POLL_SEC = 10
 # 30/12 (chủ ví): faucet vừa mở thì chờ thêm chừng này rồi mới gửi. Đo ở flop-labs/network#4585: một đơn chỉ được giữ ~120 giây, còn đợt
 # trả được ký ~145 giây sau khi mở và lấy 200 đơn cũ nhất còn hạn -> đơn vào ngay lúc mở hết hạn trước khi ký (4/12 lần nhận gần đây của
 # mình rơi vào đó, không lần nào ra tiền). Trong lúc chờ mà đóng lại thì lần mở kế gửi ngay, để cửa ngắn không bị lỡ mãi.
-OPEN_SETTLE_SEC = 25
+# Tự đo /limits 30/12 15:42-15:54Z, 4 lần mở: mở 90-97 giây, hai lần mở cách nhau 141, 149 (và 274) giây; đơn rơi khỏi hàng từ giây ~116-133.
+# Chu kỳ 149 giây: đơn vào trước giây 29 là hết hạn; từ giây 30 tới 75 chỉ thêm ~165 đơn (< 200 chỗ) -> gửi quanh giây 35-45.
+OPEN_SETTLE_SEC = 35
 HALT_RETRY = 30                    # đợt gửi bị cắt vì phiên mua đã xong -> lượt agent kế gửi tiếp
 
 
