@@ -11,7 +11,7 @@ Không cần seed. Mỗi lần chạy (Task Scheduler mỗi 5 phút; mỗi 20 ph
 4. Gửi chữ ký: nonce đang dở (lần trước lỗi tạm thời) dùng LẠI — faucet hứa cùng nonce không trả hai lần; không có thì
    lấy khung đã tới giờ gần nhất chưa dùng, nonce CAO HƠN mọi nonce đã dùng. Faucet bận / 5xx -> thử lại mỗi 20 giây (faucet hẹn trên 60 giây: chờ đủ giờ hẹn),
    tối đa 30 lần (tới hết khung của máy nhà, ~9 phút), giữ nonce; vẫn bận -> nghỉ ~20 phút rồi đợt sau. Kết quả cuối: cấp -> hẹn 24 giờ; từ chối
-   -> bỏ nonce đó, hẹn đúng giờ faucet báo (không báo: 1 giờ với `transfer_failed`, 30 phút với `agent_spend_missing`,
+   -> bỏ nonce đó, hẹn đúng giờ faucet báo (không báo: 1 phút với `transfer_failed`, 30 phút với `agent_spend_missing`,
    429 -> 1 giờ, nonce từng bị bận -> ~20 phút rồi dùng khung kế tiếp, còn lại 6 giờ).
    Không bao giờ gõ lặp khi bị từ chối (hướng dẫn chính thức: "Never retry a refusal in a loop").
 5. Làn bất đồng bộ (faucet /chain báo `asyncClaims: true`, từ 10/12): gửi kèm "async": true; faucet trả 202 + biên
@@ -74,7 +74,11 @@ BUSY_WAIT = 1200
 # 30/12 (chủ ví: "xin faucet giống github.com/QuyTu9868/Flop_network, chỉ chạy ở máy nhà, tắt làn github"): CHỈ MÁY NHÀ, CANH LIÊN TỤC
 # ("all"), gửi đồng bộ, mỗi lần gửi cách nhau ít nhất WATCH_MIN = 60 giây (như vòng `node farm.mjs; sleep 60` của họ), lâu hơn nếu faucet hẹn.
 # Khác họ: vẫn chỉ gửi khi /limits báo đang nhận đơn. Làn Actions TẮT (Variable FLOP_FAUCET_AGENT_CLAIM=off). Về lại hai làn so le:
-# HOME_WINDOW = "1-11", WATCH_MIN = 10, FLOP_FAUCET_AGENT_CLAIM=on.
+# HOME_WINDOW = "1-11", FLOP_FAUCET_AGENT_CLAIM=on.
+# 30/12 chiều (chủ ví: "sửa lại xin faucet giống github.com/kriptolia/flop-agent", bản 0.1.30): vẫn CHỈ MÁY NHÀ, đơn ASYNC (biến
+# FLOP_FAUCET_SYNC=off trên máy). Nhịp như claimPace của họ: "đầy ở cổng" (faucet_busy + queue "busy", đơn chưa tới faucet) -> gửi lại ĐÚNG
+# đơn cũ sau đúng số giây faucet hẹn, ít nhất EDGE_BUSY_MIN; mọi trả lời khác -> ít nhất WATCH_MIN. `transfer_failed` ->
+# 1 phút sau ký số mới (trước: nghỉ 1 giờ). Khác họ: faucet hẹn quá 60 giây vẫn chờ đủ (họ chỉ chờ 60); chỉ gửi khi /limits báo đang nhận; biên nhận 502 thì đổi chữ ký sau RENEW_AFTER, không đợi 5 phút.
 HOME_WINDOW = "all"
 WATCH_SEC = 1150                   # xong trước lượt lịch sau đúng 20 phút (tác vụ 5 phút một lần, bỏ qua khi lượt cũ còn chạy)
 WATCH_POLL_SEC = 5                  # chủ ví 25/12 (trước 15): faucet đóng thì đọc /limits mỗi 5 giây để gửi sớm khi mở lại; chỉ đọc, KHÔNG gửi thêm đơn
@@ -83,7 +87,8 @@ WATCH_POLL_SEC = 5                  # chủ ví 25/12 (trước 15): faucet đó
 # (31 lần / 20 phút ngày 02/12, 22 lần / 18 phút ngày 03/12): bị 429 thì nghỉ đúng giờ được hẹn (thường 1 giờ) rồi mới gửi lại; số lần
 # gửi trong giờ gần nhất được ghi vào nhật ký để biết ngưỡng.
 WATCH_MIN = 60                     # 30/12 (trước 10): ~60 lần gửi / giờ khi faucet mở, dưới mức 96 / giờ từng gửi không bị chặn (25/12)
-WATCH_TRIES = 200                  # chỉ để vòng lặp có điểm dừng; WATCH_SEC / WATCH_MIN = 115 lần là hết giờ trước
+EDGE_BUSY_MIN = 10                  # "đầy ở cổng": 10 giây = khoảng nghỉ mỗi IP faucet công bố; faucet không hẹn thì WATCH_MIN
+WATCH_TRIES = 200                  # chỉ để vòng lặp có điểm dừng; WATCH_SEC / EDGE_BUSY_MIN = 115 lần là hết giờ trước
 SENT_KEEP = 3600                   # nhớ giờ các lần gửi trong 1 giờ gần nhất
 WATCH_RETRY = 240                  # đọc lỗi / chưa chi đủ: lượt lịch kế (5 phút) xem lại
 STALE_SLOT_SEC = 6 * 3600          # khung đã quá giờ lâu hơn chừng này thì bỏ qua (dùng khung mới hơn)
@@ -98,10 +103,10 @@ EDGE_MARGIN_SEC = 60
 # Faucet bận: GIỮ nonce, đợt tối đa 15 lần cách nhau 20 giây, mỗi 20 phút một đợt (chủ ví chọn 25/12; testnet 07/12 bận ~3,5 giờ rồi
 # nhận được bằng CÙNG nonce). Hướng dẫn chính thức (llms.txt 08/12) nói faucet_busy có thể "record its nonce as
 # failed" -> nếu gửi lại nonce đó bị từ chối hẳn (4xx không kèm giờ chờ) thì KHÔNG nghỉ 6 giờ: nghỉ BUSY_WAIT rồi
-# dùng khung kế tiếp (nonce cao hơn). "`transfer_failed` is final and unpaid: sign a higher nonce" -> 1 giờ.
+# dùng khung kế tiếp (nonce cao hơn). "`transfer_failed` is final and unpaid: sign a higher nonce" -> 1 phút (30/12, trước 1 giờ).
 # `agent_spend_missing` (lần nhận trước chưa chi cho miner): agent thường chi ngay sau khi nhận -> 30 phút;
 # hiếm gặp vì đã kiểm chi trên explorer trước khi xin (paid_since).
-REFUSE_WAIT_BY_REASON = {"transfer_failed": 3600, "transfer_preparation_failed": 3600, "agent_spend_missing": 1800}
+REFUSE_WAIT_BY_REASON = {"transfer_failed": 60, "transfer_preparation_failed": 60, "agent_spend_missing": 1800}
 # LÀN BẤT ĐỒNG BỘ (llms.txt "Get Testnet FLOP", 10/12): /chain báo `asyncClaims: true` -> gửi kèm "async": true. Faucet
 # trả 202 {status: "pending", receipt, Retry-After} = đã giữ chỗ trong sổ; chờ Retry-After rồi hỏi
 # GET <claimPath>/status với "Authorization: Bearer <receipt>" tới khi 200 (included / finalized) hoặc 502
@@ -636,8 +641,10 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             return "edge-rate-limited:429"
         if reason not in fac.FINAL_FAILURES and (st >= 500 or st == 0 or reason in ("retry_later", "indexer_unavailable", "grant_pending", "faucet_busy")):
             pause, why = fac.busy_pause(wait)             # đúng giờ faucet hẹn, ít nhất 20 giây
-            if watch and wait is not None:
-                pause = max(wait, WATCH_MIN)                # đúng số giây faucet hẹn
+            if watch and detail.endswith(" edge"):        # đầy ở cổng: đúng số giây faucet hẹn, ít nhất 10
+                pause = max(EDGE_BUSY_MIN, int(wait)) if wait else WATCH_MIN
+            elif watch and wait is not None:
+                pause = max(wait, WATCH_MIN)
             elif watch:
                 pause = max(pause, WATCH_MIN)               # không hẹn: vẫn cách nhau WATCH_MIN
             log(f"[{i + 1}{'' if watch else f'/{tries}'}] faucet bận ({st} {detail}) — chờ {pause}s ({why}), {swap or 'giữ nguyên nonce'}")
