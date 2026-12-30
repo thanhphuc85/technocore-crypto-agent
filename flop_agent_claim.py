@@ -477,7 +477,9 @@ def spend_short(rec: dict, address: str, now: float, grants_fn, spend_fn):
 # đủ mở phiên (>= CAN_SPEND) hoặc còn phiên đang chạy -> chưa xin, tối đa SPEND_HOLD giây tính từ lúc có tiền (phiên kẹt cọc / không có
 # miner thì vẫn xin). Không đọc được chain lẫn explorer -> xin như thường.
 CAN_SPEND = 3.5                    # FLOP: chừa 1,5 + phí ~1 + phiên nhỏ nhất 1 (agent, FLOP_DIRECT_FEE_RESERVE=1.5)
-SPEND_HOLD = 2 * 3600
+# 30/12: 2 giờ -> 2 giờ 30. Phiên 120 lượt chạy tới ~107 phút; 299 phiên >= 100M G_n của mọi ví được trả sau 81 phút (giữa), 109 (p90),
+# 125 (dài nhất), cộng ~10 phút từ lúc tiền về tới lúc mở. Hết giờ chờ trước khi phiên được trả thì chỉ nhận mức sàn 10 FLOP.
+SPEND_HOLD = 150 * 60
 NEW_MONEY = 5.0                    # số dư tăng chừng này giữa hai lần xem = tiền mới về: tính giờ lại từ đầu
 
 

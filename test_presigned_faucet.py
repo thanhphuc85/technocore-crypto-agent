@@ -1203,14 +1203,25 @@ def test_home_stops_when_the_held_claim_is_paid_meanwhile():
 
 # --- chi hết rồi mới xin (30/12) ---------------------------------------------------------------------------------
 
-def test_spend_hold_waits_while_the_wallet_can_still_spend_but_never_past_two_hours():
+def test_spend_hold_waits_while_the_wallet_can_still_spend_but_not_forever():
     st, H = {}, sp.SPEND_HOLD
     assert sp.spend_hold(st, 1000, 12.2, 0) == H                       # tiền vừa về
     assert sp.spend_hold(st, 1600, 1.0, 2) == H - 600                  # chi hết, hai phiên còn chạy
-    assert sp.spend_hold(st, 1000 + H, 1.0, 1) == 0                    # một phiên kẹt: quá 2 giờ thì xin
+    assert sp.spend_hold(st, 1000 + H, 1.0, 1) == 0                    # một phiên kẹt: quá hạn chờ thì xin
     assert sp.spend_hold(st, 2000 + H, 1.0, 1) == 0
     assert sp.spend_hold(st, 3000 + H, 15.0, 1) == H                   # tiền mới về: tính lại
     assert sp.spend_hold(st, 4000 + H, 1.0, 0) == 0 and "spending" not in st
+
+
+def test_a_long_session_is_paid_before_the_claim_goes_out():
+    """30/12: phiên 120 lượt được trả sau tới ~125 phút; xin trước đó thì faucet chỉ trả mức sàn 10 FLOP."""
+    st, m = {}, 60
+    assert sp.spend_hold(st, 0, 12.2, 0) > 0
+    for t in (10, 60, 121, 135):                                              # mở ở phút 10, còn chạy
+        rows = [{"status": "open", "openedAt": 10 * m * 1000}]
+        assert sp.spend_hold(st, t * m, 2.9, sp.fac.running_sessions(rows, t * m)) > 0, t
+    assert sp.spend_hold(st, 136 * m, 2.9, 0) == 0                            # vừa được trả: xin ngay
+    assert sp.fac.running_sessions(rows, 161 * m) == 0                        # kẹt cọc: thôi tính là đang chạy
 
 
 def test_spend_hold_does_not_block_when_nothing_can_be_read_or_the_state_is_broken():
