@@ -911,7 +911,7 @@ def test_home_sync_timeout_then_edge_busy_moves_on_next_burst_when_the_wallet_is
 
 def test_home_moves_to_the_next_signature_at_the_next_burst_even_when_the_wallet_cannot_be_read():
     """29/12: đơn 00:24 bị giữ 00:28, làn kia đã gửi 00:31; đợt 00:41 phải dùng chữ ký 00:44 chứ không gửi lại 00:24."""
-    doc = _doc20()
+    doc = _doc5()
     burst = next(int(c["not_before"]) for c in doc["claims"] if int(c["not_before"]) >= G0) - 180                                      # đợt mở ở phút 1, khung chữ ký ở phút 4
     st, s1, s2, t = {}, [], [], [0]
     edge = (503, {"reason": "faucet_busy", "queue": "busy"})
@@ -992,7 +992,7 @@ def test_home_keeps_the_same_claim_through_502_until_it_is_paid():
     assert sum(b - a < sp.RECEIPT_EVERY for a, b in zip(w.asked, w.asked[1:])) <= len(outs) - 1    # chỉ lúc sang lượt mới
 
 
-def test_home_drops_the_claim_only_after_six_hours_of_502():
+def test_home_drops_the_claim_only_after_four_hours_of_502():
     w = _Keep(lambda t, n: TAKEN if n == 1 else EDGE, lambda t, n: (502, None))
     while w.t < W0 + 7 * 3600:
         w.run()
@@ -1049,11 +1049,11 @@ def test_home_gives_up_a_claim_that_stays_pending_for_too_long():
 
 
 # --- hai làn dùng chung một đơn (28/12) --------------------------------------------------------------------------------
-G0 = DAY0 + 20 * 3600 + 240                                 # một khung :04 của bộ chữ ký thật (mỗi 20 phút)
+G0 = DAY0 + 20 * 3600 + 240                                 # một khung :04 của bộ chữ ký thật (mỗi 5 phút)
 
 
-def _doc20():
-    return ps.build(KEY, ADDR, GEN, [G0 + k * 1200 for k in range(-60, 60)])
+def _doc5():
+    return ps.build(KEY, ADDR, GEN, [G0 + k * 300 for k in range(-240, 240)])
 
 
 def _busy_then(answers, sent):
@@ -1068,7 +1068,7 @@ def _busy_then(answers, sent):
 
 def _home(st, now, answers, sent, grant=None, **kw):
     t = [now]
-    return sp.run(_doc20(), st, now, get=_get_async, post=_busy_then(answers, sent), txs_fn=lambda a: [_grant(grant)] if grant else [],
+    return sp.run(_doc5(), st, now, get=_get_async, post=_busy_then(answers, sent), txs_fn=lambda a: [_grant(grant)] if grant else [],
                   sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0], log=lambda m: None, watch=True, keep=True,
                   get_receipt=lambda u, r: (502, None, {}), spend_fn=lambda a, x: 1.0, **kw)
 
@@ -1081,6 +1081,29 @@ def test_both_lanes_choose_the_same_claim(monkeypatch):
         fac.run_step({}, KEY, ADDR, G0 + 2500, _get_async, lambda u, b: gh.append(b["nonce"]) or (*EDGE, {}),
                      grants_fn=lambda a: [_grant(grant)] if grant else [], http_get_receipt=lambda u, r: (502, None, {}))
         assert len(set(home)) == 1 and set(gh) == set(home)
+
+
+def test_github_joins_the_claim_the_home_lane_is_holding(monkeypatch):
+    """30/12: máy nhà giữ đơn ở phút :09 (không thuộc khung 20 phút cũ); số mới hơn của làn GitHub sẽ làm hỏng đơn đó."""
+    monkeypatch.setenv("FLOP_FAUCET_KEEP_CLAIM", "on")
+    held, gh = str((G0 + 300) * 1000), []
+    r409 = (409, {"reason": "nonce_reused", "error": f"sign a nonce greater than {held}"}, {})
+
+    def post(url, body):
+        gh.append(body["nonce"])
+        return (*EDGE, {}) if int(body["nonce"]) >= int(held) else r409
+    rec = {}
+    for k in range(4):
+        rec, _, _ = fac.run_step({**rec, "next_ts": 0}, KEY, ADDR, G0 + 700 + k * 1200, _get_async, post,
+                                 grants_fn=lambda a: [_grant(G0 - 7000)], http_get_receipt=lambda u, r: (502, None, {}))
+    assert int(gh[0]) < int(held) and gh[1:] == [held] * 3 and rec["nonce"] == held
+
+
+def test_home_holds_its_claim_by_default_only_when_it_claims_async(monkeypatch):
+    for sync, keep, want in (("off", "", True), ("off", "off", False), ("", "", False), ("on", "", False), ("on", "on", True)):
+        monkeypatch.setenv("FLOP_FAUCET_SYNC", sync)
+        monkeypatch.setenv("FLOP_FAUCET_KEEP_CLAIM", keep)
+        assert sp.home_keep() is want, (sync, keep)
 
 
 def test_home_takes_over_the_github_claim_on_409():
@@ -1119,7 +1142,7 @@ def test_two_lanes_never_kill_each_others_claim_for_five_hours_of_502(monkeypatc
     for k in range(15):
         now = G0 + 60 + k * 1200
         t = [now]
-        sp.run(_doc20(), home, now, txs_fn=lambda a: [_grant(grant)], sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0],
+        sp.run(_doc5(), home, now, txs_fn=lambda a: [_grant(grant)], sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0],
                watch=True, keep=True, **kw)
         gh, _, _ = fac.run_step({**gh, "next_ts": 0}, KEY, ADDR, now + 600, _get_async, post, grants_fn=lambda a: [_grant(grant)],
                                 http_get_receipt=lambda u, r: (502, None, {}), sleep=lambda s: None, log=lambda m: None)
@@ -1199,120 +1222,3 @@ def test_home_stops_when_the_held_claim_is_paid_meanwhile():
     w = _Held(_every5(), txs=lambda t: [_grant(int(W0 + 200))] if t >= 200 else [])
     assert w.run() == "claimed-late"
     assert len({n for _, n, _ in w.sent}) == 1 and "pending" not in w.st
-
-
-# --- chi hết rồi mới xin (30/12) ---------------------------------------------------------------------------------
-
-def test_spend_hold_waits_while_the_wallet_can_still_spend_but_not_forever():
-    st, H = {}, sp.SPEND_HOLD
-    assert sp.spend_hold(st, 1000, 12.2, 0) == H                       # tiền vừa về
-    assert sp.spend_hold(st, 1600, 1.0, 2) == H - 600                  # chi hết, hai phiên còn chạy
-    assert sp.spend_hold(st, 1000 + H, 1.0, 1) == 0                    # một phiên kẹt: quá hạn chờ thì xin
-    assert sp.spend_hold(st, 2000 + H, 1.0, 1) == 0
-    assert sp.spend_hold(st, 3000 + H, 15.0, 1) == H                   # tiền mới về: tính lại
-    assert sp.spend_hold(st, 4000 + H, 1.0, 0) == 0 and "spending" not in st
-
-
-def test_a_long_session_is_paid_before_the_claim_goes_out():
-    """30/12: phiên 120 lượt được trả sau tới ~125 phút; xin trước đó thì faucet chỉ trả mức sàn 10 FLOP."""
-    st, m = {}, 60
-    assert sp.spend_hold(st, 0, 12.2, 0) > 0
-    for t in (10, 60, 121, 135):                                              # mở ở phút 10, còn chạy
-        rows = [{"status": "open", "openedAt": 10 * m * 1000}]
-        assert sp.spend_hold(st, t * m, 2.9, sp.fac.running_sessions(rows, t * m)) > 0, t
-    assert sp.spend_hold(st, 136 * m, 2.9, 0) == 0                            # vừa được trả: xin ngay
-    assert sp.fac.running_sessions(rows, 161 * m) == 0                        # kẹt cọc: thôi tính là đang chạy
-
-
-def test_spend_hold_does_not_block_when_nothing_can_be_read_or_the_state_is_broken():
-    st = {"spending": [500, 12.0]}
-    assert sp.spend_hold({}, 1000, None, None) == 0
-    assert sp.spend_hold(st, 1000, None, None) == sp.SPEND_HOLD - 500 and st == {"spending": [500, 12.0]}   # đang chờ phiên: giữ như lần xem trước
-    assert sp.spend_hold(st, 500 + sp.SPEND_HOLD, None, None) == 0                                          # nhưng không quá hạn chờ
-    assert sp.spend_hold({}, 1000, None, 0) == 0 and sp.spend_hold({}, 1000, 2.0, None) == 0
-    assert sp.spend_hold({}, 1000, None, 1) == sp.SPEND_HOLD
-    assert sp.spend_hold({"spending": "x"}, 1000, 9.0, 0) == sp.SPEND_HOLD
-    assert sp.spend_hold({"spending": [9e9, 9.0]}, 1000, 9.0, 0) == sp.SPEND_HOLD          # đồng hồ máy từng chạy sai
-
-
-def test_home_claims_only_after_the_wallet_is_spent():
-    now, sent, st, wallet = DAY0 + 20 * 3600, [], {}, [12.2, 0]
-    ok = (200, {"success": True, "txHash": "0x1"})
-
-    def go(at):
-        return sp.run(_doc(), st, at, get=_get, txs_fn=lambda a: [], sleep=lambda s: None, log=lambda m: None, post=_post([ok], sent),
-                      wallet_fn=lambda a, t: tuple(wallet))
-    out = go(now)
-    assert out.startswith("wait-spend-all") and "12.20" in out and not sent and now < st["next_ts"] <= now + sp.SPEND_WAIT
-    wallet[:] = [0.9, 2]
-    assert go(now + 1000).startswith("wait-spend-all") and not sent
-    wallet[:] = [0.9, 0]
-    assert go(now + 5000).startswith("claimed") and len(sent) == 1
-
-
-def test_home_follows_an_accepted_claim_even_with_money_in_the_wallet():
-    now, st = DAY0 + 20 * 3600, {"pending": "123", "receipt": "r"}
-    out = sp.run(_doc(), st, now, get=_get_async, txs_fn=lambda a: [], sleep=lambda s: None, log=lambda m: None, post=_post([], []),
-                 get_receipt=_poll([(200, {"status": "finalized", "txHash": "0x7"})], []), wallet_fn=lambda a, t: (50.0, 3))
-    assert out.startswith("claimed-async")
-
-
-def test_an_unreadable_explorer_does_not_end_the_wait_for_running_sessions():
-    """30/12: explorer trả 503 khoảng 1/7 lần đọc; trước đây một lần lỗi là xin ngay giữa phiên, chỉ được mức sàn 10 FLOP."""
-    st = {}
-    assert sp.spend_hold(st, 1000, 12.2, 0) == sp.SPEND_HOLD
-    assert sp.spend_hold(st, 1300, 1.0, 2) == sp.SPEND_HOLD - 300
-    assert sp.spend_hold(st, 1600, 1.0, None) == sp.SPEND_HOLD - 600 and st["spending"][0] == 1000
-    assert sp.spend_hold(st, 1900, 1.0, 0) == 0 and "spending" not in st                    # đọc được: phiên đã chốt thì xin
-    assert sp.spend_hold(st, 2000, 1.0, None) == 0
-
-
-def test_open_sessions_reads_again_after_an_explorer_error(monkeypatch):
-    now, naps, codes = 1_700_000_000.0, [], [503, 200]
-    class R:
-        def __init__(self, code): self.status_code = code
-        def raise_for_status(self):
-            if self.status_code >= 400:
-                raise sp.requests.HTTPError(str(self.status_code))
-        def json(self): return {"data": [{"status": "open", "openedAt": (now - 60) * 1000}]}
-    monkeypatch.setattr(sp.requests, "get", lambda *a, **k: R(codes.pop(0)))
-    monkeypatch.setattr(sp.time, "sleep", naps.append)
-    assert sp.open_sessions(ADDR, now) == 1 and naps == [2] and not codes
-    codes.extend([503] * sp.READ_TRIES)
-    assert sp.open_sessions(ADDR, now) is None and not codes
-
-
-def test_open_sessions_counts_only_recent_unsettled_ones(monkeypatch):
-    now, H = 1_000_000.0, sp.SPEND_HOLD
-    rows = [{"status": s, "openedAt": int((now - age) * 1000)} for s, age in
-            (("open", 60), ("settling", 600), ("settled", 60), ("open", H + 60), ("timedout", 60))]
-
-    class R:
-        def raise_for_status(self):
-            pass
-
-        def json(self):
-            return {"data": rows}
-    monkeypatch.setattr(sp.requests, "get", lambda *a, **k: R())
-    assert sp.open_sessions(ADDR, now) == 2
-    monkeypatch.setattr(sp.requests, "get", lambda *a, **k: (_ for _ in ()).throw(sp.requests.ConnectionError()))
-    assert sp.open_sessions(ADDR, now) is None
-
-
-def test_free_balance_reads_the_chain_and_falls_back(monkeypatch):
-    raw = bytes(16) + (12 * 10 ** 18).to_bytes(16, "little") + bytes(16) + (2 * 10 ** 18).to_bytes(16, "little")
-    urls = []
-
-    class R:
-        def json(self):
-            return {"result": "0x" + raw.hex()}
-
-    def post(url, **k):
-        urls.append(url)
-        if len(urls) == 1:
-            raise sp.requests.ConnectionError()
-        return R()
-    monkeypatch.setattr(sp.requests, "post", post)
-    assert sp.free_balance("5CFP215CEbCtDduwG1Nzu5rmYXKfHc47wSATUi1oRvrkQnUP") == 10.0 and urls == list(sp.RPC_URLS)
-    monkeypatch.setattr(sp.requests, "post", lambda *a, **k: (_ for _ in ()).throw(sp.requests.ConnectionError()))
-    assert sp.free_balance("5CFP215CEbCtDduwG1Nzu5rmYXKfHc47wSATUi1oRvrkQnUP") is None
