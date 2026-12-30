@@ -63,8 +63,9 @@ KEY = "flop_direct"
 # (CLI im lặng tới 780s / "cooperative settlement outcome unknown", kênh hết hạn -> hoàn escrow) trong khi mạng vẫn
 # settle PAID cho agent khác; fork dùng bản cũ báo "CLI too old for chain runtime".
 # v0.1.880 (= tag 0.14.0, 25/12): CLI 0.14.0, SDK 0.19.0. LongSession gửi lại lệnh đóng khi miner báo chưa sẵn sàng.
-DEFAULT_IMAGE = ("ghcr.io/flop-labs/flop-core/cli:v0.1.880"
-                 "@sha256:a95f278e961e51c2aaefb5df59ba75f5ac3c793afdc92efb13e35095f5fdd190")
+# 0.15.0 (29/12): CLI 0.15.0, SDK 0.19.1 (cùng runtime 1014058). Tìm offer giữ chỗ (lease=1); CLI chỉ đổi phần model/validator.
+DEFAULT_IMAGE = ("ghcr.io/flop-labs/flop-core/cli:0.15.0"
+                 "@sha256:dbb84e3c71bcbbe4dadbe35aaa79e976fa486d1dc849b369f72a034e2f1bb8e1")
 # ESCROW LÀ CHI PHÍ: SDK (compute-channel/session-estimate) ghi "A cooperative spot settle pays the whole escrow
 # to the miner (D-0403), so the escrow is the cost, not a ceiling". Không đặt FLOP_DIRECT_MAX_FLOP -> escrow =
 # minEscrow của offer miner công bố (mức thấp nhất miner nhận), kẹp dưới FLOP_DIRECT_ESCROW_CAP.
