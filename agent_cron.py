@@ -3824,6 +3824,34 @@ def _claim_paid_since(addr, since_ts):
     return fac.paid_total(rows, since_ts) if isinstance(rows, list) else None
 
 
+def _claim_wallet_state(addr, now, buying=False) -> tuple:
+    """(FLOP dùng được, số phiên của ví đang chạy) cho luật chi hết rồi mới xin; phần nào không đọc được = None. `buying` = bước mua
+    của chính lượt này đang chạy: ví đã cạn mà bước mua chưa xong thì vẫn còn phiên, kể cả khi explorer chậm hoặc lỗi."""
+    import flop_agent_claim as fac
+    free = running = None
+    try:
+        import token_manager as _tm
+        url = direct_rpc_url(direct_network(_tm.testnet_enabled()))
+
+        def call(method, params):
+            r = _rpc_post_retry_429(url, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, 10)
+            r.raise_for_status()
+            return r.json().get("result")
+        v = direct_rpc_free_balance(call, addr) if url else None
+        free = None if v is None else float(v)
+    except Exception:
+        pass
+    try:
+        r = _explorer_get(f"{_explorer_base('testnet')}/api/compute-channels", params={"agent": addr, "limit": "50"},
+                         headers={"User-Agent": UA}, timeout=15)
+        r.raise_for_status()
+        d = r.json()
+        running = fac.running_sessions(d.get("data") if isinstance(d, dict) else d, now)
+    except Exception:
+        pass
+    return free, (running or 1) if buying else running
+
+
 def testnet_claim_step(state: dict, private_key, now: float = None, stop=None) -> str:
     """(GATED FLOP_FAUCET_AGENT_CLAIM) Nhận 10 FLOP testnet/ngày qua làn agent của faucet, ký bằng khoá ví (DID).
     Không ghi sổ cái; chỉ lưu lịch sử claim (bền qua KV) và báo Telegram khi nhận / khi bị từ chối lần đầu.
@@ -3841,6 +3869,7 @@ def testnet_claim_step(state: dict, private_key, now: float = None, stop=None) -
         rec, outcome, alert = fac.run_step(state.get(fac.KEY), wk, addr, time.time() if now is None else now,
                                            _claim_http_get, _claim_http_post, grants_fn=_claim_wallet_txs,
                                            http_get_receipt=_claim_http_get_receipt, spend_fn=_claim_paid_since,
+                                           wallet_fn=lambda a, t: _claim_wallet_state(a, t, stop is not None and not stop.is_set()),
                                            window=fac.env_window(), clock=time.time if now is None else None,
                                            **({"sleep": stop.wait, "halt": stop.is_set} if stop is not None else {}))
         if outcome == "wait":

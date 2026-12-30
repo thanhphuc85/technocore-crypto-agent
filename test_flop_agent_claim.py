@@ -574,6 +574,49 @@ def test_nonce_reused_single_try_retries_in_a_minute_not_6h(monkeypatch):
     assert rec["nonce"] is None and rec["nonce_floor"] == 1797141900000
 
 
+# --- 30/12: làn GitHub cũng chi hết ví rồi mới xin ---------------------------------------------------------------
+
+def test_the_lane_claims_only_after_the_wallet_is_spent():
+    sent, wallet, ok = [], [12.2, 0], (200, {"success": True, "amount": "24", "txHash": "0x1", "tier": "agent"}, None)
+
+    def go(rec, at):
+        return fac.run_step(rec, KEY, ADDR, at, _get(), _post([ok], sent), wallet_fn=lambda a, t: tuple(wallet))
+    rec, out, alert = go({}, NOW)
+    assert out.startswith("wait-spend-all") and "12.20" in out and not sent and alert is None
+    assert rec["next_ts"] == int(NOW) + fac.SPEND_RETRY and rec["spending"] == [int(NOW), 12.2]
+    wallet[:] = [0.9, 2]
+    rec, out, _ = go(rec, NOW + 600)
+    assert out.startswith("wait-spend-all") and not sent
+    wallet[:] = [0.9, 0]
+    rec, out, _ = go(rec, NOW + 3600)
+    assert out == "claimed" and len(sent) == 1 and "spending" not in rec
+
+
+@pytest.mark.parametrize("wallet", [(None, None), (2.0, None), (2.0, 0)])
+def test_the_lane_still_claims_when_the_wallet_is_empty_or_unreadable(wallet):
+    ok = (200, {"success": True, "amount": "10", "txHash": "0x1"}, None)
+    assert fac.run_step({}, KEY, ADDR, NOW, _get(), _post([ok], []), wallet_fn=lambda a, t: wallet)[1] == "claimed"
+
+
+@pytest.mark.parametrize("rows,buying,want", [
+    ([], False, 0), ([], True, 1), (None, False, None), (None, True, 1),
+    ([{"status": "open", "openedAt": (NOW - 60) * 1000}] * 2, True, 2), ([{"status": "open", "openedAt": 0}], False, 0)])
+def test_claim_wallet_state(monkeypatch, rows, buying, want):
+    ac = _claim_env(monkeypatch, 1.25)
+
+    class R:
+        def raise_for_status(self):
+            if rows is None:
+                raise RuntimeError("503")
+
+        def json(self):
+            return {"data": rows}
+    monkeypatch.setattr(ac, "_explorer_get", lambda *a, **k: R())
+    assert ac._claim_wallet_state(ADDR, NOW, buying) == (1.25, want)
+    monkeypatch.setattr(ac, "direct_rpc_free_balance", lambda call, addr: (_ for _ in ()).throw(ValueError("rpc")))
+    assert ac._claim_wallet_state(ADDR, NOW, buying) == (None, want)
+
+
 # --- 22/12: faucet bận ~5 phút không được giữ chân bước mở phiên khi ví đã đủ FLOP ------------------------------
 
 def _claim_env(monkeypatch, have):
