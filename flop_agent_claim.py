@@ -209,6 +209,10 @@ def busy_pause(wait) -> tuple:
 # liền, mọi yêu cầu gửi lúc đó đều bận. Trong đợt gửi: đang đóng thì hỏi lại /limits mỗi OPEN_POLL_SEC giây, mở mới gửi; lần hỏi
 # không tính vào số lần gửi.
 OPEN_POLL_SEC = 10
+# 30/12 (chủ ví): faucet vừa mở thì chờ thêm chừng này rồi mới gửi. Đo ở flop-labs/network#4585: một đơn chỉ được giữ ~120 giây, còn đợt
+# trả được ký ~145 giây sau khi mở và lấy 200 đơn cũ nhất còn hạn -> đơn vào ngay lúc mở hết hạn trước khi ký (4/12 lần nhận gần đây của
+# mình rơi vào đó, không lần nào ra tiền). Trong lúc chờ mà đóng lại thì lần mở kế gửi ngay, để cửa ngắn không bị lỡ mãi.
+OPEN_SETTLE_SEC = 25
 HALT_RETRY = 30                    # đợt gửi bị cắt vì phiên mua đã xong -> lượt agent kế gửi tiếp
 
 
@@ -234,7 +238,7 @@ def closed_reason(lim) -> str:
 def wait_open(fetch, nap, can_wait, log, poll: int = OPEN_POLL_SEC) -> str:
     """Chờ tới khi faucet nhận yêu cầu. `fetch() -> (status, /limits)`, `nap(giây)`, `can_wait(giây)` = còn giờ để chờ thêm.
     -> '' = gửi được (đang mở / không đọc được /limits); lý do đóng = hết giờ mà vẫn đóng."""
-    said = None
+    said, settled = None, False
     while True:
         try:
             st, lim = fetch()
@@ -242,6 +246,11 @@ def wait_open(fetch, nap, can_wait, log, poll: int = OPEN_POLL_SEC) -> str:
             st, lim = 0, None
         why = closed_reason(lim) if st == 200 else ""
         if not why:
+            if said and not settled and st == 200 and can_wait(OPEN_SETTLE_SEC):
+                log(f"[claim] faucet mở lại — chờ {OPEN_SETTLE_SEC}s rồi gửi")
+                said, settled = None, True
+                nap(OPEN_SETTLE_SEC)
+                continue
             if said:
                 log("[claim] faucet mở lại — gửi")
             return ""

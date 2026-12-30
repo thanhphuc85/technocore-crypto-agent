@@ -927,10 +927,10 @@ def test_burst_waits_for_the_queue_to_open_before_every_send(monkeypatch):
     monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "20")
     shut, op = _lim(accepting=False), _lim()
     slept, sent, logs = [], [], []
-    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get_seq([op, shut, shut, op, shut, _lim(held=True), op]),
+    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get_seq([op, shut, shut, op, op, shut, _lim(held=True), op, op]),
                                _post([_busy(31), (200, {"success": True, "txHash": "0x1", "amount": "10"}, None)], sent),
                                sleep=slept.append, log=logs.append)
-    assert out == "claimed" and len(sent) == 2 and slept == [10, 10, 31, 10, 10]
+    assert out == "claimed" and len(sent) == 2 and slept == [10, 10, fac.OPEN_SETTLE_SEC, 31, 10, 10, fac.OPEN_SETTLE_SEC]
     assert sent[0][1]["nonce"] == sent[1][1]["nonce"] and "[1/20]" in "".join(logs)   # lần hỏi không tính là lần gửi
     assert sum("đang đóng" in m for m in logs) == 3 and sum("mở lại" in m for m in logs) == 2
 
@@ -1285,3 +1285,18 @@ def test_keep_claim_can_still_try_the_wrapped_signature(monkeypatch):
     rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([bad, (200, {"success": True, "amount": 10}, None)], sent),
                                grants_fn=lambda a: [])
     assert out == "claimed" and len(sent) == 2 and rec["variant"] == "wrapped"
+
+
+@pytest.mark.parametrize("after,naps", [([True], ["S"]), ([False, True], ["S", 10])])
+def test_a_faucet_that_just_opened_is_given_a_moment_before_the_claim(after, naps):
+    """30/12 (#4585): đơn vào ngay lúc mở hết hạn trước đợt trả. Đóng lại trong lúc chờ: lần mở kế gửi ngay, không chờ nữa."""
+    seq, slept, logs = [False, True, *after], [], []
+    got = fac.wait_open(lambda: (200, _lim(accepting=seq.pop(0))), slept.append, lambda s: True, logs.append)
+    assert got == "" and seq == [] and slept == [10] + [fac.OPEN_SETTLE_SEC if x == "S" else x for x in naps]
+
+
+def test_no_wait_when_already_open_or_when_the_window_is_nearly_over():
+    slept = []
+    assert fac.wait_open(lambda: (200, _lim()), slept.append, lambda s: True, lambda m: None) == "" and slept == []
+    seq = [False, True]
+    assert fac.wait_open(lambda: (200, _lim(accepting=seq.pop(0))), slept.append, lambda s: s <= 10, lambda m: None) == "" and slept == [10]

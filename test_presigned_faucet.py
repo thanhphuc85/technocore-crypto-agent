@@ -666,10 +666,10 @@ def _get_queue(states):
 
 def test_home_waits_for_the_queue_to_open_and_does_not_count_the_checks():
     now, sent, naps, logs, st = DAY0 + 20 * 3600 + 4 * 60 + 30, [], [], [], {}
-    out = sp.run(_doc(), st, now, get=_get_queue([True, False, False, True, False, True]), txs_fn=lambda a: [],
+    out = sp.run(_doc(), st, now, get=_get_queue([True, False, False, True, True, False, True, True]), txs_fn=lambda a: [],
                  sleep=naps.append, log=logs.append, window=HOME_W,
                  post=_post([(503, {"reason": "faucet_busy", "queue": "busy"}), (200, {"success": True, "txHash": "0x1"})], sent))
-    assert out.startswith("claimed") and len(sent) == 2 and naps == [sp.WATCH_POLL_SEC] * 2 + [sp.PAUSE_SEC, sp.WATCH_POLL_SEC]
+    assert out.startswith("claimed") and len(sent) == 2 and naps == [sp.WATCH_POLL_SEC] * 2 + [fac.OPEN_SETTLE_SEC, sp.PAUSE_SEC, sp.WATCH_POLL_SEC, fac.OPEN_SETTLE_SEC]
     assert any("[1/30]" in m for m in logs) and sum("mở lại" in m for m in logs) == 2
 
 
@@ -742,7 +742,7 @@ def test_home_watches_outside_the_old_window_and_sends_when_it_opens():
     w = _World([(400, 460)], answer=(200, {"success": True, "txHash": "0xabc"}))
     assert w.run().startswith("claimed") and len(w.sent) == 1
     at, _, was_open = w.sent[0]
-    assert was_open and 400 <= at < 400 + sp.WATCH_POLL_SEC
+    assert was_open and 400 + fac.OPEN_SETTLE_SEC <= at < 400 + fac.OPEN_SETTLE_SEC + sp.WATCH_POLL_SEC
 
 
 def test_home_watch_ends_before_the_task_runs_again_and_frees_an_unsent_signature():
