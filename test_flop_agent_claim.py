@@ -550,9 +550,8 @@ def test_30_tries_fill_the_actions_window_without_entering_the_home_window(monke
 
     rec, out, _ = fac.run_step({}, KEY, ADDR, t[0], _get(), send, sleep=lambda x: t.__setitem__(0, t[0] + x),
                                log=lambda m: None, window=w, clock=lambda: t[0])
-    assert out == "busy-edge-keep-nonce:503" and 12 <= len(at) < 30                 # 30/12: 28 giây hẹn + 2 giây trả lời
-    assert all(fac.in_window(x, w) and not fac.in_window(x, home) for x in at) and at[-1] - at[0] > 6 * 60
-    assert all(b - a >= 28 for a, b in zip(at, at[1:]))
+    assert out == "busy-edge-keep-nonce:503" and 18 <= len(at) < 30
+    assert all(fac.in_window(x, w) and not fac.in_window(x, home) for x in at) and at[-1] - at[0] > 7 * 60
 
 
 def test_nonce_reused_signs_above_faucet_floor_instead_of_6h(monkeypatch):
@@ -865,8 +864,7 @@ def _busy(wait_body=None, header=None, queue="busy"):
 
 
 def test_busy_pause_is_never_shorter_than_the_faucet_asks():
-    # 30/12 (chủ ví): chờ đúng giờ hẹn, không dưới 20 giây (01/12 hẹn 1 giây, làm theo thì bị Cloudflare chặn)
-    assert [fac.busy_pause(w)[0] for w in (None, 0, 1, 20, 21, 36, 60, 90)] == [20, 20, 20, 20, 21, 36, 60, 90]
+    assert [fac.busy_pause(w)[0] for w in (None, 0, 1, 20, 21, 36, 60, 90)] == [20, 20, 20, 20, 20, 20, 20, 90]
     assert "hẹn 1s" in fac.busy_pause(1)[1] and "không hẹn" in fac.busy_pause(None)[1]
 
 
@@ -877,8 +875,8 @@ def test_burst_waits_what_the_faucet_asks(monkeypatch):
            (503, {"reason": "indexer_unavailable", "retryAfterSeconds": 40}, None),
            (200, {"success": True, "amount": 10, "txHash": "0x1"}, None)]
     _, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post(ans, sent), sleep=slept.append, log=logs.append)
-    assert out == "claimed" and slept == [28, 33, 20, 20, 75, 40] and len(sent) == 7      # 30/12: đúng giờ hẹn, ít nhất 20 giây
-    assert "chờ 28s (faucet hẹn 28s)" in logs[0] and "chờ 20s (faucet hẹn 1s)" in logs[2] and "không hẹn" in logs[3]
+    assert out == "claimed" and slept == [20, 20, 20, 20, 75, 20] and len(sent) == 7
+    assert "chờ 20s (faucet hẹn 28s)" in logs[0] and "không hẹn" in logs[3]
 
 
 def test_long_wait_ends_the_burst_and_is_honoured_next_time(monkeypatch):
@@ -886,7 +884,7 @@ def test_long_wait_ends_the_burst_and_is_honoured_next_time(monkeypatch):
     slept, sent = [], []
     rec, _, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([_busy(30), _busy(3000)], sent),
                              sleep=slept.append, log=lambda m: None)
-    assert slept == [30] and len(sent) == 2 and rec["next_ts"] == int(NOW) + 3030
+    assert slept == [20] and len(sent) == 2 and rec["next_ts"] == int(NOW) + 3020
     w, t0 = fac.claim_window("14-4"), 1_797_984_000 + 14 * 60                # 14 phút sau đầu chu kỳ: khung còn 10 phút
     slept, sent = [], []
     rec, _, _ = fac.run_step({}, KEY, ADDR, t0, _get(), _post([_busy(240)] * 15, sent), window=w,
@@ -927,10 +925,10 @@ def test_burst_waits_for_the_queue_to_open_before_every_send(monkeypatch):
     monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "20")
     shut, op = _lim(accepting=False), _lim()
     slept, sent, logs = [], [], []
-    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get_seq([op, shut, shut, op, op, shut, _lim(held=True), op, op]),
+    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get_seq([op, shut, shut, op, shut, _lim(held=True), op]),
                                _post([_busy(31), (200, {"success": True, "txHash": "0x1", "amount": "10"}, None)], sent),
                                sleep=slept.append, log=logs.append)
-    assert out == "claimed" and len(sent) == 2 and slept == [10, 10, fac.OPEN_SETTLE_SEC, 31, 10, 10, fac.OPEN_SETTLE_SEC]
+    assert out == "claimed" and len(sent) == 2 and slept == [10, 10, 20, 10, 10]
     assert sent[0][1]["nonce"] == sent[1][1]["nonce"] and "[1/20]" in "".join(logs)   # lần hỏi không tính là lần gửi
     assert sum("đang đóng" in m for m in logs) == 3 and sum("mở lại" in m for m in logs) == 2
 
@@ -1288,15 +1286,24 @@ def test_keep_claim_can_still_try_the_wrapped_signature(monkeypatch):
 
 
 @pytest.mark.parametrize("after,naps", [([True], ["S"]), ([False, True], ["S", 10])])
-def test_a_faucet_that_just_opened_is_given_a_moment_before_the_claim(after, naps):
+def test_a_faucet_that_just_opened_is_given_a_moment_before_the_claim(after, naps, monkeypatch):
+    monkeypatch.setattr(fac, "OPEN_SETTLE_SEC", 35)                 # 31/12: tắt (0), test giữ lại để bật lại được
     """30/12 (#4585): đơn vào ngay lúc mở hết hạn trước đợt trả. Đóng lại trong lúc chờ: lần mở kế gửi ngay, không chờ nữa."""
     seq, slept, logs = [False, True, *after], [], []
     got = fac.wait_open(lambda: (200, _lim(accepting=seq.pop(0))), slept.append, lambda s: True, logs.append)
     assert got == "" and seq == [] and slept == [10] + [fac.OPEN_SETTLE_SEC if x == "S" else x for x in naps]
 
 
-def test_no_wait_when_already_open_or_when_the_window_is_nearly_over():
+def test_no_wait_when_already_open_or_when_the_window_is_nearly_over(monkeypatch):
+    monkeypatch.setattr(fac, "OPEN_SETTLE_SEC", 35)
     slept = []
     assert fac.wait_open(lambda: (200, _lim()), slept.append, lambda s: True, lambda m: None) == "" and slept == []
     seq = [False, True]
     assert fac.wait_open(lambda: (200, _lim(accepting=seq.pop(0))), slept.append, lambda s: s <= 10, lambda m: None) == "" and slept == [10]
+
+
+def test_back_to_the_29_12_pace():
+    """31/12 (chủ ví): về lại cách 29/12 — gửi ngay khi faucet mở, 20 giây một lần, hẹn quá 60 giây mới chờ đủ."""
+    assert fac.OPEN_SETTLE_SEC == 0 and fac.BUSY_PAUSE_SEC == 20 and fac.BUSY_HONOR_OVER == 60
+    seq, slept = [False, True], []
+    assert fac.wait_open(lambda: (200, _lim(accepting=seq.pop(0))), slept.append, lambda s: True, lambda m: None) == "" and slept == [10]

@@ -449,7 +449,7 @@ HOME_W = fac.claim_window("4-14")                             # khung mẫu cho 
 
 def test_home_window_matches_task_schedule_and_presigned_slots():
     w = fac.claim_window("1-11")                               # khung cũ của máy nhà (đặt lại bằng biến trên máy); làn Actions 11-1
-    assert w == (60, 660) and sp.HOME_WINDOW == "all" and fac.claim_window(sp.HOME_WINDOW) is None   # 30/12: chỉ máy nhà, canh liên tục
+    assert w == (60, 660) and sp.HOME_WINDOW == "1-11"         # 28/12: về lại khung của máy nhà
     gh = fac.claim_window("11-1")                              # hai làn không bao giờ cùng được gửi
     assert not any(fac.in_window(DAY0 + s, w) and fac.in_window(DAY0 + s, gh) for s in range(1200))
     for h in range(24):                                        # chữ ký HH:05Z và lượt :01:29 / :21:29 / :41:29
@@ -632,8 +632,8 @@ def test_home_burst_waits_what_the_faucet_asks():
     ans = [(503, {"reason": "faucet_busy", "queue": "busy", "retryAfterSeconds": w}) for w in (31, 28, 1)]
     ans += [(503, {"reason": "faucet_busy"}), (200, {"success": True, "txHash": "0x1"})]
     out = sp.run(_doc(), st, now, get=_get, post=_post(ans, sent), txs_fn=lambda a: [], sleep=naps.append, log=logs.append)
-    assert out.startswith("claimed") and naps == [31, 28, 20, sp.PAUSE_SEC] and len({b["nonce"] for b in sent}) == 1
-    assert "chờ 31s (faucet hẹn 31s)" in logs[0] and "chờ 20s (faucet hẹn 1s)" in logs[2] and "không hẹn" in logs[3]
+    assert out.startswith("claimed") and naps == [20, 20, 20, sp.PAUSE_SEC] and len({b["nonce"] for b in sent}) == 1
+    assert "chờ 20s (faucet hẹn 31s)" in logs[0] and "không hẹn" in logs[3]
 
 
 def test_home_burst_fits_the_window_and_a_long_wait_is_not_cut_short():
@@ -641,7 +641,7 @@ def test_home_burst_fits_the_window_and_a_long_wait_is_not_cut_short():
     now, sent, st = DAY0 + 20 * 3600 + 4 * 60 + 44, [], {}
     sp.run(_doc(), st, now, get=_get, post=_post([ans] * sp.TRIES, sent), txs_fn=lambda a: [], sleep=lambda s: None,
            log=lambda m: None, window=HOME_W)
-    assert len(sent) == 17 < sp.TRIES and st["next_ts"] == DAY0 + 20 * 3600 + 24 * 60          # 31 giây một lần (30/12; trước: 20 giây, 27 lần)
+    assert len(sent) == 27 < sp.TRIES and st["next_ts"] == DAY0 + 20 * 3600 + 24 * 60          # khung hết trước 30 lần
     for w in (HOME_W, None):
         sent, naps, st = [], [], {}
         out = sp.run(_doc(), st, now, get=_get, txs_fn=lambda a: [], sleep=naps.append, log=lambda m: None, window=w,
@@ -666,10 +666,10 @@ def _get_queue(states):
 
 def test_home_waits_for_the_queue_to_open_and_does_not_count_the_checks():
     now, sent, naps, logs, st = DAY0 + 20 * 3600 + 4 * 60 + 30, [], [], [], {}
-    out = sp.run(_doc(), st, now, get=_get_queue([True, False, False, True, True, False, True, True]), txs_fn=lambda a: [],
+    out = sp.run(_doc(), st, now, get=_get_queue([True, False, False, True, False, True]), txs_fn=lambda a: [],
                  sleep=naps.append, log=logs.append, window=HOME_W,
                  post=_post([(503, {"reason": "faucet_busy", "queue": "busy"}), (200, {"success": True, "txHash": "0x1"})], sent))
-    assert out.startswith("claimed") and len(sent) == 2 and naps == [sp.WATCH_POLL_SEC] * 2 + [fac.OPEN_SETTLE_SEC, sp.PAUSE_SEC, sp.WATCH_POLL_SEC, fac.OPEN_SETTLE_SEC]
+    assert out.startswith("claimed") and len(sent) == 2 and naps == [sp.WATCH_POLL_SEC] * 2 + [sp.PAUSE_SEC, sp.WATCH_POLL_SEC]
     assert any("[1/30]" in m for m in logs) and sum("mở lại" in m for m in logs) == 2
 
 
@@ -840,7 +840,7 @@ def test_home_main_sends_sync_in_its_window_by_default_and_the_env_can_bring_the
     monkeypatch.setenv("FLOP_FAUCET_SYNC", "off")
     monkeypatch.setenv("FLOP_FAUCET_KEEP_CLAIM", "on")
     sp.main(["--file", str(f)])
-    assert seen == [(True, None, True, False), (True, None, False, True)]     # 30/12: mặc định canh liên tục, gửi đồng bộ
+    assert seen == [(False, (60, 660), True, False), (True, None, False, True)]
 
 
 # --- máy nhà gửi đồng bộ (26/12) -----------------------------------------------------------------------------------
