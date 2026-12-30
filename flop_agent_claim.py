@@ -71,7 +71,7 @@ PAID_SHARE = 0.85                  # explorer danh sách kênh không kèm miner
 SPEND_RETRY = 300
 NETWORK_RETRY = 900                # lỗi mạng / 5xx -> 15 phút, GIỮ nonce (gửi lại an toàn)
 CLOSED_RETRY = 1800                # faucet đóng / hết tiền -> 30 phút
-MAX_AMOUNT = 1000.0                # làn agent cấp 10; số lớn hơn mức này là đơn vị sai -> không tin
+MAX_AMOUNT = 10000.0               # trần mỗi ví / 24 giờ từ 30/12 (trước 1000); số lớn hơn mức này là đơn vị sai -> không tin
 # Khoản người khác chuyển vào NHỎ hơn mức này không phải faucet (faucet cấp 10 / 25 FLOP). Testnet 29/11 08:32Z: một ví
 # lạ chuyển 0.001 FLOP vào ví agent -> bị đọc thành "đã nhận faucet", lịch xin tự hoãn 24 giờ dù chưa nhận gì.
 MIN_GRANT = 1.0

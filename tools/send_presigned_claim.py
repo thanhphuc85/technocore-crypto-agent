@@ -27,6 +27,7 @@ Cách chạy:  python tools/send_presigned_claim.py   (mặc định đọc %USE
 Trạng thái lưu cạnh file chữ ký (faucet_presigned_state.json). Đặt lịch: tools/install_faucet_task.ps1.
 """
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -43,6 +44,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import requests  # noqa: E402
 
 import flop_agent_claim as fac  # noqa: E402
+import flop_gateway  # noqa: E402
 from claim_faucet import UA, http_get, http_post  # noqa: E402
 
 DEFAULT_FILE = Path(os.environ.get("USERPROFILE") or Path.home()) / ".flop-faucet" / "faucet_presigned.json"
@@ -128,6 +130,13 @@ DONE_STATES = ("included", "finalized")
 REFILL_RETRY = 1800
 SPEND_WAIT = 900
 REFILL_MIN_SPEND = fac.REFILL_MIN_SPEND
+# CHI HẾT RỒI MỚI XIN (30/12, chủ ví duyệt): faucet trả max(10, 2 x minerPaid ĐÃ CHỐT từ lần nhận trước), nên xin giữa chừng là được ít hơn. Ví còn
+# đủ mở phiên (>= CAN_SPEND) hoặc còn phiên đang chạy -> chưa xin, tối đa SPEND_HOLD giây tính từ lúc có tiền (phiên kẹt cọc / không có
+# miner thì vẫn xin). Không đọc được chain lẫn explorer -> xin như thường.
+CAN_SPEND = 3.5                    # FLOP: chừa 1,5 + phí ~1 + phiên nhỏ nhất 1 (agent, FLOP_DIRECT_FEE_RESERVE=1.5)
+SPEND_HOLD = 2 * 3600
+NEW_MONEY = 5.0                    # số dư tăng chừng này giữa hai lần xem = tiền mới về: tính giờ lại từ đầu
+RPC_URLS = ("https://flop-testnet-rpc.publicnode.com", "https://testnet.flop.network/")
 
 
 PAID = object()                     # renew_mid_burst: tiền của đơn bị giữ đã về ví
@@ -298,6 +307,60 @@ def paid_since(address: str, since_ts: float):
     return None
 
 
+def free_balance(address: str):
+    """Số dư dùng được (FLOP) đọc thẳng chain; None = không đọc được."""
+    pk = flop_gateway.account_pubkey(address)
+    if pk is None:
+        return None
+    key = ("0x26aa394eea5630e07c48ae0c9558cef7b99d880ec681799c0cf30e8886371da9"
+           + hashlib.blake2b(pk, digest_size=16).hexdigest() + pk.hex())
+    for url in RPC_URLS:
+        try:
+            r = requests.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "state_getStorage", "params": [key]},
+                              headers={"User-Agent": UA}, timeout=15)
+            b = bytes.fromhex(str(r.json().get("result") or "")[2:])
+        except (requests.RequestException, ValueError, AttributeError):
+            continue
+        if len(b) >= 64:
+            return max(0, int.from_bytes(b[16:32], "little") - int.from_bytes(b[48:64], "little")) / 1e18
+    return None
+
+
+def open_sessions(address: str, now: float):
+    """Số phiên của ví mở trong SPEND_HOLD giây qua mà chưa chốt; None = không đọc được."""
+    try:
+        r = requests.get(f"{EXPLORER}/api/compute-channels", params={"agent": address, "limit": "50"}, headers={"User-Agent": UA},
+                         timeout=20)
+        r.raise_for_status()
+        d = r.json()
+        rows = d.get("data") if isinstance(d, dict) else d
+        return sum(1 for c in rows if str(c.get("status") or "") in ("open", "settling")
+                   and now - int(c.get("openedAt") or 0) / 1000 < SPEND_HOLD)
+    except (requests.RequestException, ValueError, TypeError, AttributeError):
+        return None
+
+
+def wallet_state(address: str, now: float) -> tuple:
+    return free_balance(address), open_sessions(address, now)
+
+
+def spend_hold(state: dict, now: float, free, running) -> int:
+    """Còn phải chờ bao nhiêu giây cho ví chi xong (0 = xin được). Ghi mốc vào state["spending"] = [từ lúc nào, số dư lần xem trước]."""
+    if free is None and running is None:
+        return 0
+    if not ((free is not None and free >= CAN_SPEND) or running):
+        state.pop("spending", None)
+        return 0
+    try:
+        since, seen = (float(v) for v in state.get("spending"))
+    except (TypeError, ValueError):
+        since, seen = now, free if free is not None else 0.0
+    if since > now or (free is not None and free - seen >= NEW_MONEY):
+        since = now
+    state["spending"] = [int(since), free if free is not None else seen]
+    return max(0, int(since + SPEND_HOLD - now))
+
+
 def _load(path: Path, default):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -356,7 +419,7 @@ def _next_slot(doc: dict, state: dict, now: float):
 
 def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs_fn=wallet_txs, sleep=time.sleep,
         log=print, get_receipt=http_get_receipt, spend_fn=paid_since, window=None, clock=None, watch=False, save=None,
-        sync=False, keep=False) -> str:
+        sync=False, keep=False, wallet_fn=None) -> str:
     """Một lượt; sửa `state` tại chỗ; trả kết quả ngắn. `window` (fac.claim_window) = chỉ GỬI yêu cầu xin trong khung;
     `clock()` = giờ thật trong đợt (mặc định now + giây đã ngủ). `watch` = canh gần trọn 20 phút (WATCH_SEC), bỏ qua `window`;
     `keep` = giữ đơn đã được nhận qua 502 (xem follow_receipt).
@@ -405,6 +468,13 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         if spent is not None and spent < REFILL_MIN_SPEND:
             state["next_ts"] = now + (WATCH_RETRY if watch else SPEND_WAIT)
             return f"wait-spend:{spent:.3f}"               # chưa chi đủ từ lần nhận trước: chưa xin
+    if wallet_fn is not None and not state.get("receipt"):    # đơn đã được nhận thì theo tới cùng
+        free, running = wallet_fn(addr, now)
+        left = spend_hold(state, now, free, running)
+        if left:
+            state["next_ts"] = now + min(left, WATCH_RETRY if watch else SPEND_WAIT)
+            shown = "?" if free is None else f"{free:.2f}"
+            return f"wait-spend-all: ví còn {shown} FLOP, {'?' if running is None else running} phiên đang chạy, chờ tối đa {(left + 59) // 60} phút"
     base = fac.base_url()
     try:
         cs, chain = get(f"{base}/chain")
@@ -732,7 +802,8 @@ def main(argv=None):
     raw = (os.environ.get("FLOP_FAUCET_CLAIM_WINDOW") or HOME_WINDOW).strip().lower()
     sync = home_sync()
     out = run(doc, state, time.time(), window=fac.claim_window(raw), clock=time.time, watch=raw == "all",
-              save=lambda: _save(sf, state), sync=sync, keep=home_keep(), post=http_post_sync if sync else http_post)
+              save=lambda: _save(sf, state), sync=sync, keep=home_keep(), post=http_post_sync if sync else http_post,
+              wallet_fn=wallet_state)
     state["used"] = list(state.get("used") or [])[-400:]
     state["last_outcome"], state["at"] = out, int(time.time())
     _save(sf, state)

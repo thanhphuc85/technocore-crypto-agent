@@ -1199,3 +1199,82 @@ def test_home_stops_when_the_held_claim_is_paid_meanwhile():
     w = _Held(_every5(), txs=lambda t: [_grant(int(W0 + 200))] if t >= 200 else [])
     assert w.run() == "claimed-late"
     assert len({n for _, n, _ in w.sent}) == 1 and "pending" not in w.st
+
+
+# --- chi hết rồi mới xin (30/12) ---------------------------------------------------------------------------------
+
+def test_spend_hold_waits_while_the_wallet_can_still_spend_but_never_past_two_hours():
+    st, H = {}, sp.SPEND_HOLD
+    assert sp.spend_hold(st, 1000, 12.2, 0) == H                       # tiền vừa về
+    assert sp.spend_hold(st, 1600, 1.0, 2) == H - 600                  # chi hết, hai phiên còn chạy
+    assert sp.spend_hold(st, 1000 + H, 1.0, 1) == 0                    # một phiên kẹt: quá 2 giờ thì xin
+    assert sp.spend_hold(st, 2000 + H, 1.0, 1) == 0
+    assert sp.spend_hold(st, 3000 + H, 15.0, 1) == H                   # tiền mới về: tính lại
+    assert sp.spend_hold(st, 4000 + H, 1.0, 0) == 0 and "spending" not in st
+
+
+def test_spend_hold_does_not_block_when_nothing_can_be_read_or_the_state_is_broken():
+    st = {"spending": [500, 12.0]}
+    assert sp.spend_hold(st, 1000, None, None) == 0 and st == {"spending": [500, 12.0]}
+    assert sp.spend_hold({}, 1000, None, 0) == 0 and sp.spend_hold({}, 1000, 2.0, None) == 0
+    assert sp.spend_hold({}, 1000, None, 1) == sp.SPEND_HOLD
+    assert sp.spend_hold({"spending": "x"}, 1000, 9.0, 0) == sp.SPEND_HOLD
+    assert sp.spend_hold({"spending": [9e9, 9.0]}, 1000, 9.0, 0) == sp.SPEND_HOLD          # đồng hồ máy từng chạy sai
+
+
+def test_home_claims_only_after_the_wallet_is_spent():
+    now, sent, st, wallet = DAY0 + 20 * 3600, [], {}, [12.2, 0]
+    ok = (200, {"success": True, "txHash": "0x1"})
+
+    def go(at):
+        return sp.run(_doc(), st, at, get=_get, txs_fn=lambda a: [], sleep=lambda s: None, log=lambda m: None, post=_post([ok], sent),
+                      wallet_fn=lambda a, t: tuple(wallet))
+    out = go(now)
+    assert out.startswith("wait-spend-all") and "12.20" in out and not sent and now < st["next_ts"] <= now + sp.SPEND_WAIT
+    wallet[:] = [0.9, 2]
+    assert go(now + 1000).startswith("wait-spend-all") and not sent
+    wallet[:] = [0.9, 0]
+    assert go(now + 5000).startswith("claimed") and len(sent) == 1
+
+
+def test_home_follows_an_accepted_claim_even_with_money_in_the_wallet():
+    now, st = DAY0 + 20 * 3600, {"pending": "123", "receipt": "r"}
+    out = sp.run(_doc(), st, now, get=_get_async, txs_fn=lambda a: [], sleep=lambda s: None, log=lambda m: None, post=_post([], []),
+                 get_receipt=_poll([(200, {"status": "finalized", "txHash": "0x7"})], []), wallet_fn=lambda a, t: (50.0, 3))
+    assert out.startswith("claimed-async")
+
+
+def test_open_sessions_counts_only_recent_unsettled_ones(monkeypatch):
+    now, H = 1_000_000.0, sp.SPEND_HOLD
+    rows = [{"status": s, "openedAt": int((now - age) * 1000)} for s, age in
+            (("open", 60), ("settling", 600), ("settled", 60), ("open", H + 60), ("timedout", 60))]
+
+    class R:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"data": rows}
+    monkeypatch.setattr(sp.requests, "get", lambda *a, **k: R())
+    assert sp.open_sessions(ADDR, now) == 2
+    monkeypatch.setattr(sp.requests, "get", lambda *a, **k: (_ for _ in ()).throw(sp.requests.ConnectionError()))
+    assert sp.open_sessions(ADDR, now) is None
+
+
+def test_free_balance_reads_the_chain_and_falls_back(monkeypatch):
+    raw = bytes(16) + (12 * 10 ** 18).to_bytes(16, "little") + bytes(16) + (2 * 10 ** 18).to_bytes(16, "little")
+    urls = []
+
+    class R:
+        def json(self):
+            return {"result": "0x" + raw.hex()}
+
+    def post(url, **k):
+        urls.append(url)
+        if len(urls) == 1:
+            raise sp.requests.ConnectionError()
+        return R()
+    monkeypatch.setattr(sp.requests, "post", post)
+    assert sp.free_balance("5CFP215CEbCtDduwG1Nzu5rmYXKfHc47wSATUi1oRvrkQnUP") == 10.0 and urls == list(sp.RPC_URLS)
+    monkeypatch.setattr(sp.requests, "post", lambda *a, **k: (_ for _ in ()).throw(sp.requests.ConnectionError()))
+    assert sp.free_balance("5CFP215CEbCtDduwG1Nzu5rmYXKfHc47wSATUi1oRvrkQnUP") is None
