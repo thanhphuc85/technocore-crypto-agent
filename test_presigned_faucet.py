@@ -188,7 +188,7 @@ def test_never_sends_a_nonce_lower_than_one_already_used():
 
 
 def test_transfer_failed_and_spend_missing_retry_sooner_than_six_hours():
-    for reason, wait in (("transfer_failed", 3600), ("agent_spend_missing", 1800)):
+    for reason, wait in (("transfer_failed", 60), ("agent_spend_missing", 1800)):
         sent, st = [], {}
         now = DAY0 + 20 * 3600
         out = sp.run(_doc(), st, now, get=_get, txs_fn=lambda a: [], post=_post([(400, {"reason": reason})], sent))
@@ -404,14 +404,14 @@ def test_async_still_pending_keeps_the_receipt_and_next_run_polls_without_postin
     assert out2.startswith("claimed-async:included") and len(seen) == 1 and len(sent) == 1   # không POST lại
 
 
-def test_async_transfer_failed_moves_to_a_higher_nonce_in_an_hour():
+def test_async_transfer_failed_moves_to_a_higher_nonce_in_a_minute():
     sent, st = [], {}
     now = DAY0 + 20 * 3600
     out = sp.run(_doc(), st, now, get=_get_async, post=_post([(202, {"status": "pending", "receipt": "r"})], sent),
                  txs_fn=lambda a: [], sleep=lambda s: None, log=lambda m: None,
                  get_receipt=_poll([(502, {"status": "transfer_failed"})], []))
     assert out == "refused:502:transfer_failed" and sent[0]["nonce"] in st["used"] and "receipt" not in st
-    assert st["next_ts"] == now + sp.POLL_MIN_SEC + 3600
+    assert st["next_ts"] == now + sp.POLL_MIN_SEC + 60
 
 
 def test_lost_receipt_resends_the_same_nonce():
@@ -613,7 +613,7 @@ def test_home_transfer_failed_in_reason_is_final_and_logged():
     st = {"pending": "123", "receipt": "r", "unclear_ts": now - 60}
     out = _resume(st, now, (502, {"status": "failed", "reason": "transfer_failed"}), logs=logs)
     assert out == "refused:502:transfer_failed"
-    assert "123" in st["used"] and not {"receipt", "pending", "unclear_ts"} & set(st) and st["next_ts"] == now + 3600
+    assert "123" in st["used"] and not {"receipt", "pending", "unclear_ts"} & set(st) and st["next_ts"] == now + 60
     assert any("transfer_failed" in m for m in logs)
 
 
@@ -622,7 +622,7 @@ def test_home_post_answered_502_transfer_failed_is_not_resent_in_the_burst():
     out = sp.run(_doc(), st, now, get=_get, txs_fn=lambda a: [], sleep=lambda s: 1 / 0,
                  post=_post([(502, {"reason": "transfer_failed"})], sent))
     assert out == "refused:502:transfer_failed" and len(sent) == 1 and sent[0]["nonce"] in st["used"]
-    assert st["next_ts"] == now + 3600
+    assert st["next_ts"] == now + 60
 
 
 # --- 20 giây một lần; faucet hẹn trên 60 giây thì chờ đủ (25/12 tối) ---
@@ -765,9 +765,9 @@ def test_home_watch_keeps_sending_for_as_long_as_the_faucet_stays_open():
     w.day(6 * 3600)
     ts = [a for a, _, _ in w.sent]
     gaps = [b - a for a, b in zip(ts, ts[1:])]
-    assert min(gaps) == sp.WATCH_MIN and max(gaps) <= sp.WATCH_MIN + 75       # 30/12: 60 giây một lần; hở nhất là lúc giao lượt
-    assert len(ts) >= 6 * 3600 / sp.WATCH_MIN * 0.93
-    assert len(w.st["sent"]) <= 3600 / sp.WATCH_MIN + 1                       # file trạng thái không phình
+    assert min(gaps) == 27 and max(gaps) <= 27 + 75                           # đúng 27 giây faucet hẹn; hở nhất là lúc giao lượt
+    assert len(ts) >= 6 * 3600 / 27 * 0.93
+    assert len(w.st["sent"]) <= 3600 / 27 + 1                       # file trạng thái không phình
 
 
 def test_home_watch_waits_as_long_as_the_faucet_asks_even_across_runs():
@@ -782,14 +782,15 @@ def test_home_watch_sends_only_while_the_faucet_is_open():
     w.run()
     first, second = [a for a, _, _ in w.sent if a < 400], [a for a, _, _ in w.sent if a > 400]
     assert all(o for _, _, o in w.sent) and len(first) >= 2 and len(second) >= 2
-    assert {b - a for x in (first, second) for a, b in zip(x, x[1:])} == {float(sp.WATCH_MIN)}
+    assert {b - a for x in (first, second) for a, b in zip(x, x[1:])} == {27.0}
     assert len({n for _, n, _ in w.sent}) == 1                                # cùng một chữ ký
 
 
 def test_home_watch_waits_exactly_what_each_busy_answer_asks():
     busy = {"reason": "faucet_busy", "queue": "busy"}
-    # 30/12: cách nhau ít nhất WATCH_MIN = 60 giây, lâu hơn nếu faucet hẹn
-    for ans, hint, gap in [((503, busy), "22", 60), ((503, busy), "36", 60), ((503, busy), "90", 90), ((503, busy), "1", 60), ((503, busy), None, 60),
+    # như claimPace của kriptolia/flop-agent: đầy ở cổng = đúng giờ hẹn, ít nhất 10 giây; trả lời khác = ít nhất 60 giây
+    for ans, hint, gap in [((503, busy), "22", 22), ((503, busy), "36", 36), ((503, busy), "90", 90), ((503, busy), "1", 10), ((503, busy), None, 60),
+                           ((503, {"reason": "faucet_busy"}), "22", 60), ((503, {"reason": "signing_held"}), "90", 90),
                            ((503, {"reason": "indexer_unavailable"}), "27", 60), ((502, None), None, 60)]:
         w = _World([(0, 10 ** 9)], answer=ans, headers={"Retry-After": hint} if hint else {})
         w.run()
@@ -982,7 +983,7 @@ def test_home_keeps_the_same_claim_through_502_until_it_is_paid():
         outs.append(w.run())
         assert len(outs) < 5
         w.t = max(w.t, float(w.st.get("next_ts") or 0))
-    assert len(outs) == 3 and outs[-1].startswith("claimed-async:finalized")                       # 60 giây một lần: qua ba lượt lịch
+    assert len(outs) == 2 and outs[-1].startswith("claimed-async:finalized")                       # 28 giây một lần: qua hai lượt lịch
     assert len({n for _, n, _ in w.sent}) == 1 and len(w.sent) == 50
     assert "receipt" not in w.st and "bare502" not in w.st and "pending" not in w.st
     assert not any("SECRET" in m for m in w.logs)
