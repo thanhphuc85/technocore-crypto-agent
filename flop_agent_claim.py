@@ -263,8 +263,11 @@ def shared_nonce(now: float, last_grant, floor=0):
     if start > now:
         return None
     start += (now - start) // SHARED_BLOCK * SHARED_BLOCK
-    newest = SLOT_OFFSET + (now - SLOT_OFFSET) // SLOT_SEC * SLOT_SEC
-    return next((str(t * 1000) for t in (start, newest) if t * 1000 > int(floor or 0)), None)
+    # Số đó đã dùng: khung THẤP NHẤT cao hơn mốc (30/12, trước: khung mới nhất). Hai làn cầm hai số khác nhau thì làn thấp chỉ nhận 409 rồi dùng số
+    # của làn kia; còn số cao hơn mức cần thiết mà lọt cửa sau thì đè mất đơn làn kia đang giữ.
+    after = SLOT_OFFSET + ((int(floor or 0) // 1000 - SLOT_OFFSET) // SLOT_SEC + 1) * SLOT_SEC
+    start = max(start, after)
+    return str(start * 1000) if start <= now else None
 
 
 def shared_adopt(mine, theirs, now: float) -> bool:
@@ -274,7 +277,7 @@ def shared_adopt(mine, theirs, now: float) -> bool:
     except (TypeError, ValueError):
         return False
     t, ms = divmod(theirs, 1000)
-    return theirs > mine and not ms and (t - SLOT_OFFSET) % SLOT_SEC == 0 and now - KEEP_NONCE_AGE < t <= now + 300
+    return theirs > mine and not ms and (t - SLOT_OFFSET) % SLOT_SEC == 0 and now - KEEP_NONCE_AGE - HOLD_502_SEC < t <= now + 300
 
 
 def _new_nonce(rec: dict, now: float) -> str:
@@ -547,7 +550,8 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         if not rec.get("receipt") and renew_due(s502, pend, now_i, wallet_read):
             log(f"[claim] đơn đồng bộ gặp 502 / hết giờ chờ, {'ví chưa có tiền' if wallet_read else 'không đọc được ví'} — ký nonce mới")
             rec["nonce"] = None
-        if born is not None and now_i - born > (KEEP_NONCE_AGE if keep else NONCE_MAX_AGE):
+        # Đang đếm 502 thì mốc HOLD_502_SEC quyết định: số cũ mà mới lọt cổng vẫn được giữ đủ giờ.
+        if born is not None and now_i - born > (KEEP_NONCE_AGE if keep else NONCE_MAX_AGE) and not (keep and rec.get("receipt") and rec.get("bare502")):
             rec["nonce"] = None                        # quá lâu không có kết quả cuối: nonce mới (faucet chặn trả 2 lần)
             rec.pop("receipt", None)
             rec.pop("bare502", None)
@@ -703,6 +707,8 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
             return max(next_window_start(t_now(), window) - now_i, napped[0] + (wait or 0))
         return max(BUSY_BURST_WAIT, napped[0] + (wait or 0)) if tries > 1 else single
 
+    if keep and rec.get("nonce") and rec.get("maybe_in") != rec["nonce"] and not rec.get("receipt"):
+        rec["nonce"] = None                      # chưa lần nào tới faucet: tính lại số chung (số ký kiểu cũ thì bỏ)
     if not keep and rec.get("nonce") and rec.get("edge_nonce") == rec["nonce"] and not rec.get("receipt"):
         # Đợt trước chỉ bị báo đầy ở cổng: nonce này chưa tới faucet. Ký mới để luôn cao hơn nonce làn máy nhà đã dùng;
         # giữ nonce cũ thì lúc lọt cửa sẽ nhận 409 nonce_reused, mất lượt.
@@ -711,7 +717,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
 
     def next_nonce():
         if keep:
-            floor = max([0] + [int(x) for x in (rec.get("last_nonce"), rec.get("nonce_floor")) if str(x or "").isdigit()])
+            floor = max([0] + [int(x) for x in (rec.get("maybe_in"), rec.get("nonce_floor")) if str(x or "").isdigit()])
             n = shared_nonce(t_now(), last_grant(rec, address, now, grants_fn), floor)
             if n or not sig_tries:
                 return n
@@ -777,7 +783,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
                 rec["receipt"] = receipt
                 rec.pop("unclear_ts", None)
                 rec.pop("bare502", None)
-                return done("async-accepted", retry=max(ASYNC_POLL_MIN, wait or 0))
+                return done("async-accepted", retry=int(t_now()) - now_i + max(ASYNC_POLL_MIN, wait or 0))
             return done("async-accepted-no-receipt", retry=300)
         if st == 401 and reason == "claim_signature_invalid":
             rec["nonce"] = None                                  # kết quả cuối -> nonce mới cho lượt sau
@@ -840,7 +846,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
             if fl:
                 rec["nonce_floor"] = max(fl, int(rec.get("nonce_floor") or 0))
             if keep and shared_adopt(nonce, fl, t_now()):
-                rec["nonce"] = str(fl)                           # số của làn máy nhà: gửi chung đơn đó
+                rec["nonce"] = rec["maybe_in"] = str(fl)         # số của làn máy nhà, faucet đã nhận: gửi chung đơn đó
                 log("[claim] máy nhà đã gửi đơn mới hơn — dùng chung số thứ tự của đơn đó")
             if again(st, "nonce_reused", wait):
                 continue

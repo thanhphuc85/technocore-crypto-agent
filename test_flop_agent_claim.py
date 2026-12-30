@@ -1237,8 +1237,8 @@ def test_shared_nonce_is_the_same_whenever_either_lane_asks():
     assert {fac.shared_nonce(grant + s, grant) for s in range(1400, fac.SHARED_BLOCK, 977)} == {want}
     assert int(fac.shared_nonce(int(want) // 1000 + fac.SHARED_BLOCK, grant)) == int(want) + fac.SHARED_BLOCK * 1000
     assert fac.shared_nonce(grant + 60, grant) is None                                   # chưa tới khung đầu tiên sau lần nhận
-    # số đó đã bỏ: khung mới nhất cao hơn mốc; mốc cao hơn mọi khung đã tới -> không có
-    assert int(fac.shared_nonce(NOW, grant, int(want))) == SLOT0 * 1000
+    # số đó đã bỏ: khung thấp nhất cao hơn mốc; mốc cao hơn mọi khung đã tới -> không có
+    assert int(fac.shared_nonce(NOW, grant, int(want))) == int(fac.shared_nonce(NOW, grant, int(want) + 7)) == int(want) + fac.SLOT_SEC * 1000
     assert fac.shared_nonce(NOW, grant, SLOT0 * 1000) is None
     assert int(fac.shared_nonce(NOW, 0)) <= NOW * 1000 and int(fac.shared_nonce(NOW, NOW + 999)) <= NOW * 1000
 

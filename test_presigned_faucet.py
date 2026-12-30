@@ -1099,6 +1099,32 @@ def test_github_joins_the_claim_the_home_lane_is_holding(monkeypatch):
     assert int(gh[0]) < int(held) and gh[1:] == [held] * 3 and rec["nonce"] == held
 
 
+def test_an_old_nonce_that_just_got_in_is_still_held_for_four_hours(monkeypatch):
+    """30/12: số cấp 15 giờ trước mới lọt cổng thì vẫn giữ theo mốc 502, không bị bỏ vì hạn tuổi KEEP_NONCE_AGE."""
+    monkeypatch.setenv("FLOP_FAUCET_KEEP_CLAIM", "on")
+    old, edge = str((G0 - 15 * 3600) * 1000), []
+    now = G0 + 3600 + 60                                                                 # số đã 16 giờ 1 phút tuổi
+    st = {"pending": old, "receipt": "r", "maybe_in": old, "bare502": [now - 3600, 9]}
+    _home(st, now, [], edge)
+    assert set(edge) == {old} and st["receipt"] == "r"
+    gh = []
+    rec = {"nonce": old, "receipt": "r", "maybe_in": old, "last_nonce": old, "bare502": [now - 3600, 9]}
+    fac.run_step(rec, KEY, ADDR, now, _get_async, lambda u, b: gh.append(b["nonce"]) or (*EDGE, {}), grants_fn=lambda a: [],
+                 http_get_receipt=lambda u, r: (502, None, {}))
+    assert gh == [old]
+
+
+def test_a_claim_that_never_reached_the_faucet_is_realigned(monkeypatch):
+    """Hai làn cầm hai số khác nhau mà chưa làn nào lọt cổng: cả hai về cùng một số ở lượt sau."""
+    monkeypatch.setenv("FLOP_FAUCET_KEEP_CLAIM", "on")
+    grant, home, gh = G0 - 7000, [], []
+    _home({"pending": str(G0 * 1000), "busy_nonce": str(G0 * 1000)}, G0 + 700, [], home, grant=grant)
+    odd = str((G0 + 90) * 1000 + 123)                                                    # số ký kiểu cũ của làn GitHub
+    fac.run_step({"nonce": odd, "last_nonce": odd}, KEY, ADDR, G0 + 700, _get_async, lambda u, b: gh.append(b["nonce"]) or (*EDGE, {}),
+                 grants_fn=lambda a: [_grant(grant)], http_get_receipt=lambda u, r: (502, None, {}))
+    assert set(home) == set(gh) == {fac.shared_nonce(G0 + 700, grant)}
+
+
 def test_home_holds_its_claim_by_default_only_when_it_claims_async(monkeypatch):
     for sync, keep, want in (("off", "", True), ("off", "off", False), ("", "", False), ("on", "", False), ("on", "on", True)):
         monkeypatch.setenv("FLOP_FAUCET_SYNC", sync)
