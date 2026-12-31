@@ -599,7 +599,8 @@ def test_the_lane_still_claims_when_the_wallet_is_empty_or_unreadable(wallet):
 
 @pytest.mark.parametrize("rows,buying,want", [
     ([], False, 0), ([], True, 1), (None, False, None), (None, True, 1),
-    ([{"status": "open", "openedAt": (NOW - 60) * 1000}] * 2, True, 2), ([{"status": "open", "openedAt": 0}], False, 0)])
+    ([{"status": "open", "openedAt": (NOW - 60) * 1000}] * 2, True, 2), ([{"status": "open", "openedAt": 0}], False, 0),
+    ([{"status": "open", "openedAt": (NOW - 60) * 1000}], False, 0)])          # không mua mà kênh còn mở = phiên hỏng
 def test_claim_wallet_state(monkeypatch, rows, buying, want):
     ac = _claim_env(monkeypatch, 1.25)
 

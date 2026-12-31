@@ -2,6 +2,7 @@
 bận, thử lại mỗi 20 giây có giới hạn, không gõ lặp khi bị từ chối, nạp lại khi đã chi đủ từ lần nhận trước (không chờ 24 giờ)."""
 import importlib.util
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -1333,6 +1334,7 @@ def test_an_unreadable_explorer_does_not_end_the_wait_for_running_sessions():
 
 
 def test_open_sessions_reads_again_after_an_explorer_error(monkeypatch):
+    monkeypatch.setattr(sp, "agent_alive", lambda: None)
     now, naps, codes = 1_700_000_000.0, [], [503, 200]
     class R:
         def __init__(self, code): self.status_code = code
@@ -1348,6 +1350,7 @@ def test_open_sessions_reads_again_after_an_explorer_error(monkeypatch):
 
 
 def test_open_sessions_counts_only_recent_unsettled_ones(monkeypatch):
+    monkeypatch.setattr(sp, "agent_alive", lambda: None)
     now, H = 1_000_000.0, sp.SPEND_HOLD
     rows = [{"status": s, "openedAt": int((now - age) * 1000)} for s, age in
             (("open", 60), ("settling", 600), ("settled", 60), ("open", H + 60), ("timedout", 60))]
@@ -1381,3 +1384,53 @@ def test_free_balance_reads_the_chain_and_falls_back(monkeypatch):
     assert sp.free_balance("5CFP215CEbCtDduwG1Nzu5rmYXKfHc47wSATUi1oRvrkQnUP") == 10.0 and urls == list(sp.RPC_URLS)
     monkeypatch.setattr(sp.requests, "post", lambda *a, **k: (_ for _ in ()).throw(sp.requests.ConnectionError()))
     assert sp.free_balance("5CFP215CEbCtDduwG1Nzu5rmYXKfHc47wSATUi1oRvrkQnUP") is None
+
+
+# --- phiên hỏng không giữ chân việc xin (31/12) ---------------------------------------------------------------------
+
+def _runs(monkeypatch, runs, repo="me/agent"):
+    asked = []
+
+    class R:
+        def raise_for_status(self):
+            if runs is None:
+                raise sp.requests.HTTPError("403")
+
+        def json(self):
+            return {"workflow_runs": [{"created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t)), "status": s} for t, s in runs]}
+    monkeypatch.setattr(sp, "agent_repo", lambda: repo)
+    monkeypatch.setattr(sp.requests, "get", lambda url, **k: asked.append(url) or R())
+    return asked
+
+
+def test_a_dead_session_stops_counting_once_its_run_has_ended(monkeypatch):
+    now = 1_798_709_000
+    T, m = now - 45 * 60, 60
+    cases = (([(T + 30 * m, "completed"), (T - 12 * m, "completed")], False),          # lượt mở phiên đã xong
+             ([(T + 30 * m, "in_progress"), (T - 12 * m, "completed")], False),        # lượt đang chạy tạo sau: không phải lượt mở phiên
+             ([(T + 30 * m, "pending"), (T - 12 * m, "in_progress")], True),           # lượt mở phiên còn chạy
+             ([(T + 30 * m, "completed")], True), ([], True), (None, True))            # danh sách không đủ dài / không đọc được
+    for runs, want in cases:
+        asked = _runs(monkeypatch, runs)
+        assert sp.agent_alive()(T) is want, runs
+        assert asked == ["https://api.github.com/repos/me/agent/actions/workflows/agent_cron.yml/runs"]
+    asked = _runs(monkeypatch, [(T - 1, "completed")], repo=None)
+    assert sp.agent_alive()(T) is True and not asked
+
+
+def test_running_sessions_keeps_a_channel_that_is_settling_right_now():
+    now = 1_798_709_000.0
+    def row(status, upd): return {"status": status, "openedAt": (now - 3000) * 1000, "updatedAt": (now - upd) * 1000}
+    dead = lambda opened: False
+    assert fac.running_sessions([row("open", 60)], now, dead) == 0 and fac.running_sessions([row("open", 60)], now) == 1
+    assert fac.running_sessions([row("settling", 60), row("settling", fac.SETTLE_GRACE + 1)], now, dead) == 1
+    assert fac.running_sessions([row("settling", 7000)], now, lambda opened: True) == 1
+
+
+def test_agent_repo_reads_the_git_origin(monkeypatch):
+    class P: stdout = ""
+    monkeypatch.setattr(sp.subprocess, "run", lambda *a, **k: P)
+    for url, want in (("https://github.com/me/my.agent.git\n", "me/my.agent"), ("git@github.com:me/agent.git", "me/agent"),
+                      ("https://github.com/me/agent", "me/agent"), ("", None), ("https://example.com/a/b", None)):
+        P.stdout = url
+        assert sp.agent_repo() == want, url
