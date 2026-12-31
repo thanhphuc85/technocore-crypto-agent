@@ -500,10 +500,21 @@ SPEND_HOLD = 150 * 60
 BALANCE_MOVED = 1.0                # số dư đổi chừng này giữa hai lần xem = tiền về hoặc vừa mở phiên: tính giờ lại từ đầu
 
 
-def running_sessions(rows, now: float) -> int:
-    """Số phiên mở trong SPEND_HOLD giây qua mà chưa chốt."""
-    return sum(1 for c in rows if str(c.get("status") or "") in ("open", "settling")
-               and now - int(c.get("openedAt") or 0) / 1000 < SPEND_HOLD)
+SETTLE_GRACE = 15 * 60             # kênh "settling" vừa đổi trạng thái chừng này: có thể sắp được trả
+
+
+def running_sessions(rows, now: float, alive=None) -> int:
+    """Số phiên mở trong SPEND_HOLD giây qua mà chưa chốt. `alive(lúc mở)` -> lượt agent mở phiên đó còn chạy không (None = coi như còn).
+    Phiên hỏng vẫn "open" trên chain tới hết hạn kênh (31/12: hỏng 09:00Z, cả hai làn chờ nó tới 11:05Z), nhưng phiên chỉ sống trong lượt đã
+    mở nó: lượt xong thì phiên cũng xong, trừ kênh đang chốt dở (SETTLE_GRACE)."""
+    n = 0
+    for c in rows:
+        status, opened = str(c.get("status") or ""), int(c.get("openedAt") or 0) / 1000
+        if status not in ("open", "settling") or now - opened >= SPEND_HOLD:
+            continue
+        settling = status == "settling" and now - int(c.get("updatedAt") or 0) / 1000 < SETTLE_GRACE
+        n += bool(settling or alive is None or alive(opened))
+    return n
 
 
 def spend_hold(state: dict, now: float, free, running) -> int:

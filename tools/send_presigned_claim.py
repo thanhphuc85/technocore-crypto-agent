@@ -30,8 +30,11 @@ import argparse
 import hashlib
 import json
 import os
+import re
+import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 try:
@@ -329,6 +332,36 @@ def free_balance(address: str):
     return None
 
 
+def agent_repo():
+    """"chủ/repo" GitHub của bản mã này (đọc origin của git); None = không biết."""
+    try:
+        out = subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), "config", "--get", "remote.origin.url"],
+                             capture_output=True, text=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", out.strip())
+    return m.group(1) if m else None
+
+
+def agent_alive():
+    """Hàm `alive` cho fac.running_sessions: còn lượt Actions chưa xong nào tạo TRƯỚC lúc mở phiên không (đọc công khai, không cần khoá).
+    Không đọc được, hoặc danh sách không lùi tới lúc mở phiên -> coi như phiên còn chạy."""
+    repo, runs = agent_repo(), None
+    try:
+        if repo:
+            r = requests.get(f"https://api.github.com/repos/{repo}/actions/workflows/agent_cron.yml/runs", params={"per_page": "60"},
+                             headers={"User-Agent": UA}, timeout=20)
+            r.raise_for_status()
+            runs = [(datetime.fromisoformat(x["created_at"].replace("Z", "+00:00")).timestamp(), x["status"]) for x in r.json()["workflow_runs"]]
+    except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError):
+        runs = None
+
+    def alive(opened):
+        before = [status for at, status in runs or [] if at <= opened]
+        return not before or any(status != "completed" for status in before)
+    return alive
+
+
 def open_sessions(address: str, now: float):
     """Số phiên của ví mở trong SPEND_HOLD giây qua mà chưa chốt; None = không đọc được."""
     for i in range(READ_TRIES):
@@ -340,7 +373,7 @@ def open_sessions(address: str, now: float):
             r.raise_for_status()
             d = r.json()
             rows = d.get("data") if isinstance(d, dict) else d
-            return fac.running_sessions(rows, now)
+            return fac.running_sessions(rows, now, agent_alive()) if fac.running_sessions(rows, now) else 0
         except (requests.RequestException, ValueError, TypeError, AttributeError):
             continue
     return None

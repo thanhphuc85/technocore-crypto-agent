@@ -3826,7 +3826,8 @@ def _claim_paid_since(addr, since_ts):
 
 def _claim_wallet_state(addr, now, buying=False) -> tuple:
     """(FLOP dùng được, số phiên của ví đang chạy) cho luật chạy xong hết phiên mới xin; phần nào không đọc được = None. `buying` = bước mua
-    của chính lượt này đang chạy: ví đã cạn mà bước mua chưa xong thì vẫn còn phiên, kể cả khi explorer chậm hoặc lỗi."""
+    của chính lượt này đang chạy: ví đã cạn mà bước mua chưa xong thì vẫn còn phiên, kể cả khi explorer chậm hoặc lỗi. Không mua thì không có
+    phiên nào sống (mỗi lúc chỉ một lượt agent chạy, phiên không sống qua lượt mở nó): kênh còn "open" là kênh hỏng."""
     import flop_agent_claim as fac
     free = running = None
     try:
@@ -3846,7 +3847,7 @@ def _claim_wallet_state(addr, now, buying=False) -> tuple:
                          headers={"User-Agent": UA}, timeout=15)
         r.raise_for_status()
         d = r.json()
-        running = fac.running_sessions(d.get("data") if isinstance(d, dict) else d, now)
+        running = fac.running_sessions(d.get("data") if isinstance(d, dict) else d, now, lambda opened: buying)
     except Exception:
         pass
     return free, (running or 1) if buying else running
