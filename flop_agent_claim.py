@@ -489,8 +489,45 @@ def spend_short(rec: dict, address: str, now: float, grants_fn, spend_fn):
     return spent if spent is not None and spent < REFILL_MIN_SPEND else None
 
 
-# KHÔNG CHỜ PHIÊN XONG MỚI XIN (30/12, chủ ví duyệt): phiên đang chạy được trả sau lần nhận này thì cọc của nó tính cho lần nhận sau, không mất;
-# chờ chỉ làm mất giờ xin. Buổi sáng 30/12 từng chờ ví chi hết và phiên chốt xong, tối đa 150 phút (spend_hold, xem PR #474 - #477).
+# CHẠY XONG HẾT PHIÊN MỚI XIN (31/12, chủ ví yêu cầu; từng dùng sáng 30/12, PR #474 - #477, bỏ ở #478): faucet trả max(10, 2 x cọc của các phiên
+# ĐÃ ĐƯỢC TRẢ từ lần nhận trước), nên xin giữa chừng thì lần đó được ít hơn. Ví còn đủ mở phiên (>= CAN_SPEND) hoặc còn phiên đang chạy -> chưa
+# xin, tối đa SPEND_HOLD giây kể từ lần cuối số dư đổi (tiền về / mở thêm phiên); quá mốc đó (phiên kẹt cọc, không có miner) thì vẫn xin.
+# Không đọc được cả chain lẫn explorer -> xin như thường.
+# FLOP: chừa 1,5 (FLOP_DIRECT_FEE_RESERVE) + phí mở giữ trước 1,275 (FLOP_DIRECT_FEE_PER_MULT 0.0102 x hệ số 100 x 1,25) + phiên nhỏ nhất 1 = 3,775.
+CAN_SPEND = 3.8
+# Phiên 120 lượt chạy tới ~107 phút; 299 phiên >= 100M G_n của mọi ví được trả sau 81 phút (giữa), 109 (p90), 125 (dài nhất) (đo 30/12).
+SPEND_HOLD = 150 * 60
+BALANCE_MOVED = 1.0                # số dư đổi chừng này giữa hai lần xem = tiền về hoặc vừa mở phiên: tính giờ lại từ đầu
+
+
+def running_sessions(rows, now: float) -> int:
+    """Số phiên mở trong SPEND_HOLD giây qua mà chưa chốt."""
+    return sum(1 for c in rows if str(c.get("status") or "") in ("open", "settling")
+               and now - int(c.get("openedAt") or 0) / 1000 < SPEND_HOLD)
+
+
+def spend_hold(state: dict, now: float, free, running) -> int:
+    """Còn phải chờ tối đa bao nhiêu giây cho các phiên xong (0 = xin được). Ghi mốc vào state["spending"] = [từ lúc nào, số dư lần xem trước]."""
+    # Explorer hay lỗi 503: đang chờ phiên mà không đọc được số phiên thì coi như phiên còn chạy (vẫn trong SPEND_HOLD).
+    waiting = running is None and isinstance(state.get("spending"), (list, tuple))
+    if free is None and running is None and not waiting:
+        return 0
+    if not ((free is not None and free >= CAN_SPEND) or running or waiting):
+        state.pop("spending", None)
+        return 0
+    try:
+        since, seen = (float(v) for v in state.get("spending"))
+    except (TypeError, ValueError):
+        since, seen = now, free if free is not None else 0.0
+    if since > now or (free is not None and abs(free - seen) >= BALANCE_MOVED):
+        since = now
+    state["spending"] = [int(since), free if free is not None else seen]
+    return max(0, int(since + SPEND_HOLD - now))
+
+
+def hold_note(free, running, left) -> str:
+    return (f"wait-sessions: ví còn {'?' if free is None else f'{float(free):.2f}'} FLOP, {'?' if running is None else running} phiên đang chạy, "
+            f"chờ tối đa {(int(left) + 59) // 60} phút")
 
 
 def _trim(rec: dict) -> dict:
@@ -499,11 +536,12 @@ def _trim(rec: dict) -> dict:
 
 
 def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, grants_fn=None, http_get_receipt=None,
-             sleep=time.sleep, log=print, window=None, clock=None, spend_fn=None, halt=None):
+             sleep=time.sleep, log=print, window=None, clock=None, spend_fn=None, halt=None, wallet_fn=None):
     """Một lượt. `http_get(url) -> (status, json|None)`, `http_post(url, body) -> (status, json|None, headers)`.
     `grants_fn(address)` -> giao dịch explorer gần đây của ví (None = không kiểm on-chain).
     `http_get_receipt(url, receipt) -> (status, json|None, headers)` hỏi trạng thái làn async (None = không dùng async).
     `spend_fn(address, ts)` -> FLOP đã trả miner từ `ts` (None = không biết): chưa đủ để nạp lại thì không gửi.
+    `wallet_fn(address, now)` -> (số dư dùng được, số phiên đang chạy): còn phiên / ví còn chi được thì chưa xin (spend_hold).
     `sleep` / `log` chỉ dùng cho đợt gửi khi bận (FLOP_FAUCET_BUSY_TRIES > 1).
     `halt()` True = nơi gọi cần dừng đợt gửi sớm (phiên mua vừa xong): không gửi thêm, giữ rec sạch, hẹn lại sau HALT_RETRY.
     `window` (claim_window) = chỉ GỬI yêu cầu xin trong khung đó; `clock()` = giờ thật trong đợt (mặc định now + giây đã ngủ).
@@ -571,6 +609,11 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         short = spend_short(rec, address, now, grants_fn, spend_fn)
         if short is not None:
             return done(f"wait-spend:{short:.3f}", retry=SPEND_RETRY)
+    if wallet_fn is not None and not rec.get("receipt"):   # đơn đã được nhận thì theo tới cùng
+        free, running = wallet_fn(address, now)
+        left = spend_hold(rec, now, free, running)
+        if left:
+            return done(hold_note(free, running, left), retry=min(left, SPEND_RETRY))
 
     try:
         cs, chain = http_get(f"{base}/chain")
