@@ -1334,6 +1334,7 @@ def test_an_unreadable_explorer_does_not_end_the_wait_for_running_sessions():
 
 
 def test_open_sessions_reads_again_after_an_explorer_error(monkeypatch):
+    monkeypatch.setattr(sp, "agent_alive", lambda: None)
     now, naps, codes = 1_700_000_000.0, [], [503, 200]
     class R:
         def __init__(self, code): self.status_code = code
@@ -1349,6 +1350,7 @@ def test_open_sessions_reads_again_after_an_explorer_error(monkeypatch):
 
 
 def test_open_sessions_counts_only_recent_unsettled_ones(monkeypatch):
+    monkeypatch.setattr(sp, "agent_alive", lambda: None)
     now, H = 1_000_000.0, sp.SPEND_HOLD
     rows = [{"status": s, "openedAt": int((now - age) * 1000)} for s, age in
             (("open", 60), ("settling", 600), ("settled", 60), ("open", H + 60), ("timedout", 60))]
