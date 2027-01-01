@@ -609,6 +609,20 @@ def test_the_lane_claims_only_after_the_wallet_is_spent():
     assert out == "claimed" and len(sent) == 1 and "spending" not in rec
 
 
+def test_an_unreadable_explorer_does_not_hold_an_empty_wallet_for_hours():
+    """01/01 17:57Z: phiên dồn ví xong, không lượt nào đang mua, explorer lỗi 503 -> làn GitHub định chờ tới 150 phút."""
+    ok = (200, {"success": True, "amount": "159", "txHash": "0x1", "tier": "agent"}, None)
+
+    def go(wallet, after):
+        sent, rec = [], {"spending": [int(NOW), 1.8]}
+        _, out, _ = fac.run_step(rec, KEY, ADDR, NOW + after, _get(), _post([ok], sent), wallet_fn=lambda a, t: wallet)
+        return out.split(":")[0], len(sent)
+    assert go((1.8, None), fac.SETTLE_GRACE - 60) == ("wait-sessions", 0)      # phiên có thể đang chốt
+    assert go((1.8, None), fac.SETTLE_GRACE) == ("claimed", 1)
+    for wallet in ((1.8, 1), (None, None), (43.9, None)):                      # còn phiên / không biết số dư / ví còn tiền: như cũ
+        assert go(wallet, fac.SETTLE_GRACE) == ("wait-sessions", 0)
+
+
 @pytest.mark.parametrize("wallet", [(None, None), (2.0, None), (2.0, 0)])
 def test_the_lane_still_claims_when_the_wallet_is_empty_or_unreadable(wallet):
     ok = (200, {"success": True, "amount": "10", "txHash": "0x1"}, None)

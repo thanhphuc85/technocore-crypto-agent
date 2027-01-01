@@ -525,8 +525,9 @@ def running_sessions(rows, now: float, alive=None) -> int:
     return n
 
 
-def spend_hold(state: dict, now: float, free, running) -> int:
+def spend_hold(state: dict, now: float, free, running, unread=None) -> int:
     """Còn phải chờ tối đa bao nhiêu giây cho các phiên xong (0 = xin được). Ghi mốc vào state["spending"] = [từ lúc nào, số dư lần xem trước]."""
+    # `unread` = giờ chờ khi ví đã cạn mà không đọc được số phiên (None = SPEND_HOLD).
     # Explorer hay lỗi 503: đang chờ phiên mà không đọc được số phiên thì coi như phiên còn chạy (vẫn trong SPEND_HOLD).
     waiting = running is None and isinstance(state.get("spending"), (list, tuple))
     if free is None and running is None and not waiting:
@@ -541,7 +542,8 @@ def spend_hold(state: dict, now: float, free, running) -> int:
     if since > now or (free is not None and abs(free - seen) >= BALANCE_MOVED):
         since = now
     state["spending"] = [int(since), free if free is not None else seen]
-    return max(0, int(since + SPEND_HOLD - now))
+    limit = unread if unread is not None and running is None and free is not None and free < CAN_SPEND else SPEND_HOLD
+    return max(0, int(since + limit - now))
 
 
 def hold_note(free, running, left) -> str:
@@ -630,7 +632,8 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
             return done(f"wait-spend:{short:.3f}", retry=SPEND_RETRY)
     if wallet_fn is not None and not rec.get("receipt"):   # đơn đã được nhận thì theo tới cùng
         free, running = wallet_fn(address, now)
-        left = spend_hold(rec, now, free, running)
+        # Làn này chỉ thấy running = None khi lượt của nó không mua gì: phiên không sống qua lượt mở nó, chỉ còn chờ kênh đang chốt.
+        left = spend_hold(rec, now, free, running, SETTLE_GRACE)
         if left:
             return done(hold_note(free, running, left), retry=min(left, HOLD_RETRY if free is not None and free < CAN_SPEND else SPEND_RETRY))
 

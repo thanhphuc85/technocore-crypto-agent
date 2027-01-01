@@ -56,7 +56,6 @@ TRIES = 30                         # chủ ví 25/12 22h25 VN, trước 15; làn
                                    # đợt trước: mỗi lần gửi mất ~23 giây kể cả chờ trả lời nên thực tế ~24 lần mỗi đợt
 PAUSE_SEC = fac.BUSY_PAUSE_SEC     # ít nhất 20 giây một lần; từ 30/12 chờ đúng số giây faucet hẹn (fac.busy_pause); đợt mỗi 20 phút (khung giờ)
 CLOSED_WAIT = 1800
-TRANSIENT_WAIT = 900
 # Faucet vẫn bận sau một đợt (tối đa TRIES lần, cách nhau PAUSE_SEC, dừng khi hết khung, ~9 phút): hẹn lại 20 phút tính từ ĐẦU đợt (chủ ví chọn 13/12 tối;
 # đợt ~24 POST / 20 phút: hơn mức 22 POST / 18 phút từng bị chặn bên dưới, nhưng 25/12 gửi 96 POST / giờ (~32 / 20 phút) không bị chặn).
 # KHÔNG rút ngắn: 02/12 thử 300 (gửi liên tục nhịp 20 giây) -> 32 POST trong ~15 phút thì Cloudflare 429 và bắt
@@ -503,11 +502,11 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
         cs, chain = get(f"{base}/chain")
         ls, lim = get(f"{base}/limits")
     except Exception as e:
-        state["next_ts"] = now + (WATCH_RETRY if watch else TRANSIENT_WAIT)
+        state["next_ts"] = now + WATCH_RETRY
         return f"error-read:{type(e).__name__}"
     chain = chain if isinstance(chain, dict) else {}
     if cs != 200 or ls != 200 or not chain.get("network") or not chain.get("genesisHash") or not isinstance(lim, dict):
-        state["next_ts"] = now + (WATCH_RETRY if watch else TRANSIENT_WAIT)
+        state["next_ts"] = now + WATCH_RETRY
         return f"error-read:http {cs}/{ls}"               # faucet lỗi tạm (25/12: từng nghỉ 1 giờ vì tưởng sai mạng)
     if str(chain.get("network")) != "testnet" or str(chain.get("genesisHash") or "").lower() != gen \
             or gen != fac.expected_genesis():
