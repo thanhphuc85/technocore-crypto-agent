@@ -178,7 +178,7 @@ def test_wallet_level_refusal_after_busy_keeps_its_own_wait():
     now = DAY0 + 20 * 3600
     post = _post([(503, {"reason": "faucet_busy"}), (403, {"reason": "agent_spend_missing"})], sent)
     sp.run(_doc(), st, now, get=_get, post=post, txs_fn=lambda a: [], sleep=lambda s: None, log=lambda m: None)
-    assert st["next_ts"] == now + sp.REFUSE_WAIT_BY_REASON["agent_spend_missing"]
+    assert st["next_ts"] == now + 20 + sp.REFUSE_WAIT_BY_REASON["agent_spend_missing"]      # tính từ lúc bị từ chối (sau 20 giây chờ)
 
 
 def test_never_sends_a_nonce_lower_than_one_already_used():

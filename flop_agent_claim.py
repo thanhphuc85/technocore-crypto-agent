@@ -63,7 +63,9 @@ REFUSE_WAIT_BY_REASON = {"transfer_failed": 900, "transfer_preparation_failed": 
 # 10 FLOP minimum and a 1000 FLOP per-account rolling 24h cap [...] Qualifying refills have no address cooldown." ->
 # không còn chờ 24 giờ: sau mỗi lần nhận, xin lại sau REFILL_RETRY; chưa chi đủ 0.425 FLOP từ lần nhận trước thì faucet
 # trả `agent_spend_missing` (chờ 30 phút). Faucet tự quyết có cấp hay không nên không thành xin dồn dập.
-REFILL_RETRY = 1800
+# 01/01: 1800 -> 300. Phiên dồn ví xong sau 8 phút (10:37Z) mà cả hai làn nghỉ tới 11:01Z, mất gần ba khung xin; quỹ chung cạn lúc ~11:30Z.
+# Xin sớm đã có hai chốt chặn: chưa chi đủ (spend_short) và còn phiên / ví còn tiền (spend_hold).
+REFILL_RETRY = 300
 # 24/12: kiểm đã chi đủ TRƯỚC khi gửi, như máy nhà (chưa đủ thì faucet chắc chắn từ chối `agent_spend_missing`; 01:36Z làn
 # này gửi 5 lần vô ích). Hẹn ngắn: lượt agent kế kiểm lại, vì kênh có thể được trả bất cứ lúc nào.
 REFILL_MIN_SPEND = 0.425           # minerPaid (85% escrow của kênh PAID) tối thiểu từ lần nhận trước
@@ -754,11 +756,13 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
             return False
         return in_window(t_now() + sec, window) if window is not None else napped[0] + sec < BUSY_BURST_WAIT
 
-    def again(st, detail, wait=None):
+    def again(st, detail, wait=None, full=False):
         """Faucet chưa có kết quả cuối: còn lượt trong đợt -> nghỉ theo busy_pause rồi gửi lại (True)."""
         if tries <= 1 or sent_n >= tries or halted():
             return False
         pause, why = busy_pause(wait)
+        if full and wait and wait > pause:
+            pause, why = int(wait), "đúng giờ faucet hẹn"      # hết quỹ: gửi sớm hơn giờ nhả thì chắc chắn bị từ chối
         if window is not None and not in_window(t_now() + pause, window):
             return False                         # khung sắp hết: dừng đợt, nhường làn kia
         if window is None and napped[0] + pause >= BUSY_BURST_WAIT:
@@ -923,11 +927,17 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
             if again(st, "nonce_reused", wait):
                 continue
             return done(f"nonce-reused-new-nonce:{st}", retry=busy_retry(wait, max(60, wait or 0)))
+        if st == 429 and reason == "daily_cap":
+            # Quỹ nạp lại CHUNG của faucet hết (50 triệu FLOP / 24 giờ cuốn chiếu), không phải trần của ví (`agent_daily_cap`): quỹ nhả dần
+            # từng phút nên còn khung thì chờ đúng giờ hẹn rồi gửi tiếp. 01/01 11:36Z: bỏ dở đợt, mất 4 phút cuối khung.
+            if again(st, "quỹ chung của faucet đã hết", wait, full=True):
+                continue
+            return done(f"refused:{st}:{reason}", retry=busy_retry(wait, max(60, wait) if wait is not None else 300))
         first = rec.get("refused_reason") != reason
         rec["refused_reason"] = reason
         msg = str(body.get("error") or "")[:160]
-        return done(f"refused:{st}:{reason}",
-                    retry=max(60, wait) if wait is not None
-                    else (REFUSE_WAIT_BY_REASON.get(reason) or (3600 if st == 429 else REFUSE_MIN)),
+        return done(f"refused:{st}:{reason}",                    # giờ hẹn tính từ lúc bị từ chối, không phải từ đầu đợt
+                    retry=int(t_now()) - now_i + (max(60, wait) if wait is not None
+                    else (REFUSE_WAIT_BY_REASON.get(reason) or (3600 if st == 429 else REFUSE_MIN))),
                     alert=(f"ℹ️ Faucet testnet từ chối ({st} {reason}): {msg}" if first and st != 429 else None))
     return done("sig-unsupported", retry=SIG_FAIL_PAUSE)
