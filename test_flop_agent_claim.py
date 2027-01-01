@@ -74,7 +74,24 @@ def test_a_faucet_error_is_not_a_wrong_network():
         get = lambda u, bad=bad, reply=reply: reply if u.endswith(bad) else ok(u)  # noqa: E731
         rec, out, alert = fac.run_step({"nonce": str(int(NOW) * 1000)}, KEY, ADDR, NOW, get, _post([], sent))
         assert out.startswith("error-read:http") and sent == [] and alert is None
-        assert rec["next_ts"] == int(NOW) + fac.NETWORK_RETRY and rec["nonce"] == str(int(NOW) * 1000)
+        assert rec["next_ts"] == int(NOW) + fac.READ_RETRY and rec["nonce"] == str(int(NOW) * 1000)
+
+
+@pytest.mark.parametrize("bad", ["/chain", "/limits"])
+def test_a_read_timeout_does_not_cost_a_whole_claim_window(bad):
+    # 01/01 08:07Z: đọc faucet hết giờ chờ -> nghỉ 15 phút, lỡ trọn khung 08:11-08:21Z.
+    ok, sent = _get(), []
+
+    def get(u):
+        if u.endswith(bad):
+            raise TimeoutError("read")
+        return ok(u)
+    rec, out, alert = fac.run_step({"nonce": str(int(NOW) * 1000)}, KEY, ADDR, NOW, get, _post([], sent))
+    assert out == "error-read:TimeoutError" and sent == [] and alert is None and rec["nonce"] == str(int(NOW) * 1000)
+    calls = []
+    assert fac.run_step(rec, KEY, ADDR, NOW + 30, _get(calls=calls), _post([], []))[1] == "wait" and calls == []
+    fac.run_step(rec, KEY, ADDR, NOW + 240, _get(calls=calls), _post([(503, {"error": "faucet_busy"})] * 40, sent), sleep=lambda s: None)
+    assert calls and sent
 
 
 def test_closed_or_low_balance_faucet_waits_without_posting():
