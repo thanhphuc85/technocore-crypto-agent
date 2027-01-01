@@ -87,7 +87,7 @@ def test_a_faucet_error_is_retried_at_the_next_burst(watch):
         out = sp.run(_doc(), st, now, get=lambda u: reply if u.endswith(bad) else _get(u), post=_post([], sent),
                      txs_fn=lambda a: [], watch=watch)
         assert out.startswith("error-read:http") and sent == []
-        assert st["next_ts"] == now + (sp.WATCH_RETRY if watch else sp.TRANSIENT_WAIT)
+        assert st["next_ts"] == now + sp.WATCH_RETRY           # 01/01 18:02Z: nghỉ 15 phút là mất trọn khung xin 10 phút
 
 
 # --- gửi theo lịch -----------------------------------------------------------------------------------------------
