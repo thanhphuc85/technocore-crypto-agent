@@ -603,6 +603,7 @@ def test_the_lane_claims_only_after_the_wallet_is_spent():
     wallet[:] = [0.9, 2]
     rec, out, _ = go(rec, NOW + 600)
     assert out.startswith("wait-sessions") and not sent
+    assert rec["next_ts"] == int(NOW) + 600 + fac.HOLD_RETRY      # ví cạn: xem lại sớm, không lỡ khung xin (01/01 07:58Z)
     wallet[:] = [0.9, 0]
     rec, out, _ = go(rec, NOW + 3600)
     assert out == "claimed" and len(sent) == 1 and "spending" not in rec
