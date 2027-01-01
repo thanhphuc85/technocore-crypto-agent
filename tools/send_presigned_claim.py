@@ -136,7 +136,7 @@ RENEWED = "502:unclear-new-signature"
 POLL_ERROR_WAIT = 300              # hỏi trạng thái lỗi mạng / 5xx khác: giữ biên nhận, thử lại sau chừng này
 DONE_STATES = ("included", "finalized")
 # Nạp lại không còn chờ 24 giờ (xem docstring). Sau khi nhận: hẹn REFILL_RETRY rồi kiểm chi; chi chưa đủ -> SPEND_WAIT.
-REFILL_RETRY = 1800
+REFILL_RETRY = fac.REFILL_RETRY
 SPEND_WAIT = 900
 REFILL_MIN_SPEND = fac.REFILL_MIN_SPEND
 # Chạy xong hết phiên mới xin: luật chung của hai làn nằm ở flop_agent_claim.spend_hold.
@@ -797,8 +797,8 @@ def run(doc: dict, state: dict, now: float, *, get=http_get, post=http_post, txs
             return f"granted-queued:{st}"
         dflt = REFUSE_WAIT_BY_REASON.get(reason) or (3600 if st == 429 else fac.REFUSE_MIN)
         if state.pop("busy_nonce", None) == c["nonce"] and reason not in REFUSE_WAIT_BY_REASON and st != 429:
-            dflt = BUSY_WAIT                                    # nonce bận bị ghi hỏng: không phải ví bị chặn
-        state["next_ts"] = now + (max(60, wait) if wait is not None else dflt)
+            dflt = BUSY_WAIT - int(t_now() - now)               # nonce bận bị ghi hỏng: không phải ví bị chặn; 20 phút từ ĐẦU đợt = khung kế tiếp
+        state["next_ts"] = int(t_now()) + (max(60, wait) if wait is not None else dflt)     # từ lúc bị từ chối, không phải từ đầu đợt
         state["last_refusal"] = f"{st}:{reason}"
         return f"refused:{st}:{reason}"
     # vẫn bận sau cả đợt: lượt lịch sau thử lại CÙNG nonce — có khung: đầu khung kế tiếp; không: BUSY_WAIT từ đầu đợt

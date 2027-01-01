@@ -250,7 +250,7 @@ def test_502_but_paid_on_chain_is_recorded_and_waits_a_day():
     assert out2 == "claimed-onchain" and "10 FLOP" in alert and calls == []
     assert rec2["nonce"] is None and rec2["last_ok_ts"] == int(paid_at)
     assert rec2["next_ts"] == int(NOW + 1000) + fac.REFILL_RETRY and rec2["claims"][-1]["tx"] == "0xfeed"
-    rec3, out3, _ = fac.run_step(rec2, KEY, ADDR, NOW + 2000, _get(), _post([], []),
+    rec3, out3, _ = fac.run_step(rec2, KEY, ADDR, NOW + 1200, _get(), _post([], []),
                                  grants_fn=lambda a: [_batch(paid_at)])
     assert out3 == "wait"
 
@@ -486,7 +486,7 @@ def test_burst_final_refusal_stops_immediately(monkeypatch):
     edge429 = (429, None, None)                         # trang chặn của Cloudflare (không phải JSON)
     rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([busy, edge429], sent),
                                sleep=slept.append, log=lambda m: None)
-    assert out == "refused:429:" and len(sent) == 2 and len(slept) == 1 and rec["next_ts"] == int(NOW) + 3600
+    assert out == "refused:429:" and len(sent) == 2 and len(slept) == 1 and rec["next_ts"] == int(NOW) + slept[0] + 3600
 
 
 def test_burst_network_errors_keep_nonce(monkeypatch):
@@ -1369,3 +1369,51 @@ def test_back_to_the_29_12_pace():
     assert fac.OPEN_SETTLE_SEC == 0 and fac.BUSY_PAUSE_SEC == 20 and fac.BUSY_HONOR_OVER == 60
     seq, slept = [False, True], []
     assert fac.wait_open(lambda: (200, _lim(accepting=seq.pop(0))), slept.append, lambda s: True, lambda m: None) == "" and slept == [10]
+
+
+def _pool_empty(wait=30, reason="daily_cap"):
+    return (429, {"success": False, "reason": reason}, {"Retry-After": str(wait)})
+
+
+def test_an_empty_shared_pool_does_not_end_the_burst(monkeypatch):
+    # 01/01 11:36Z: lọt cửa nhưng quỹ chung hết -> bỏ luôn 4 phút cuối khung. Quỹ nhả dần nên chờ đúng giờ hẹn rồi gửi tiếp.
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "30")
+    sent, naps = [], []
+    paid = (200, {"success": True, "amount": "42", "txHash": "0xabc"}, {})
+    rec, out, _ = fac.run_step({}, KEY, ADDR, CYCLE0 + 700, _get(), _post([_pool_empty(), _pool_empty(), paid], sent),
+                               window=fac.claim_window("11-1"), sleep=naps.append, log=lambda *a: None)
+    assert out == "claimed" and len(sent) == 3 and rec["claims"][-1]["amount"] == 42
+    assert naps == [30, 30] and len({b["nonce"] for _, b in sent}) == 3      # kết quả cuối: mỗi lần một số mới
+
+
+def test_an_empty_pool_at_the_end_of_the_window_waits_for_the_next_one(monkeypatch):
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "30")
+    sent, at = [], CYCLE0 + 1200                                  # còn 60 giây là hết khung 11-1
+    rec, out, _ = fac.run_step({}, KEY, ADDR, at, _get(), _post([_pool_empty(40)], sent),
+                               window=fac.claim_window("11-1"), sleep=lambda s: None, log=lambda *a: None)
+    assert out == "refused:429:daily_cap" and len(sent) == 1 and rec["next_ts"] >= at + 40
+    assert fac.in_window(rec["next_ts"], fac.claim_window("11-1"))
+
+
+def test_the_wallets_own_daily_cap_still_stops_the_burst(monkeypatch):
+    monkeypatch.setenv("FLOP_FAUCET_BUSY_TRIES", "30")
+    sent = []
+    busy = (503, {"reason": "faucet_busy", "queue": "busy"}, {"Retry-After": "25"})
+    rec, out, _ = fac.run_step({}, KEY, ADDR, CYCLE0 + 700, _get(), _post([busy, _pool_empty(900, "agent_daily_cap")], sent),
+                               window=fac.claim_window("11-1"), sleep=lambda s: None, log=lambda *a: None)
+    assert out == "refused:429:agent_daily_cap" and len(sent) == 2
+    assert rec["next_ts"] == int(CYCLE0 + 700) + 20 + 900         # tính từ lúc bị từ chối, sau 20 giây đã chờ
+
+
+def test_after_a_grant_a_quick_session_is_claimed_within_minutes_but_never_before_it_ends():
+    paid = (200, {"success": True, "amount": "20", "txHash": "0xabc"}, {})
+    rec, out, _ = fac.run_step({}, KEY, ADDR, NOW, _get(), _post([paid], []))
+    assert out == "claimed"
+    soon = NOW + 480                                              # phiên dồn ví xong sau 8 phút
+    sent = []
+    _, out, _ = fac.run_step(rec, KEY, ADDR, soon, _get(), _post([], sent), spend_fn=lambda a, t: 18.0, wallet_fn=lambda a, n: (1.9, 1))
+    assert out.startswith("wait-sessions") and not sent           # phiên chưa xong: chưa xin
+    _, out, _ = fac.run_step(rec, KEY, ADDR, soon, _get(), _post([], sent), spend_fn=lambda a, t: 0.0, wallet_fn=lambda a, n: (1.9, 0))
+    assert out.startswith("wait-spend") and not sent              # chưa thấy phiên được trả: chưa xin
+    _, out, _ = fac.run_step(rec, KEY, ADDR, soon, _get(), _post([paid], sent), spend_fn=lambda a, t: 18.0, wallet_fn=lambda a, n: (1.9, 0))
+    assert out == "claimed" and len(sent) == 1
