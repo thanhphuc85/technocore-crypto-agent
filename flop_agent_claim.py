@@ -73,6 +73,9 @@ NETWORK_RETRY = 900                # lỗi mạng / 5xx -> 15 phút, GIỮ nonce
 # Lỗi ở bước ĐỌC /chain, /limits: lượt này chưa gửi gì nên thử lại sớm không tạo đơn trùng. 01/01 08:07Z: một lần hết giờ chờ
 # làm làn này nghỉ 15 phút và lỡ trọn khung xin 08:11-08:21Z.
 READ_RETRY = 60
+# Ví đã cạn mà còn phiên (hoặc bước mua của lượt này chưa kịp báo ví cạn, 01/01 07:58Z): xem lại sớm. Hẹn 5 phút thì lượt agent kế (cũng 5 phút)
+# hay tới trước giờ hẹn vài giây và bỏ qua luôn khung xin đó.
+HOLD_RETRY = 60
 CLOSED_RETRY = 1800                # faucet đóng / hết tiền -> 30 phút
 MAX_AMOUNT = 10000.0               # trần mỗi ví / 24 giờ từ 30/12 (trước 1000); số lớn hơn mức này là đơn vị sai -> không tin
 # Khoản người khác chuyển vào NHỎ hơn mức này không phải faucet (faucet cấp 10 / 25 FLOP). Testnet 29/11 08:32Z: một ví
@@ -627,7 +630,7 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         free, running = wallet_fn(address, now)
         left = spend_hold(rec, now, free, running)
         if left:
-            return done(hold_note(free, running, left), retry=min(left, SPEND_RETRY))
+            return done(hold_note(free, running, left), retry=min(left, HOLD_RETRY if free is not None and free < CAN_SPEND else SPEND_RETRY))
 
     try:
         cs, chain = http_get(f"{base}/chain")
