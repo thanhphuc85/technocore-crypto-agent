@@ -70,6 +70,9 @@ REFILL_MIN_SPEND = 0.425           # minerPaid (85% escrow của kênh PAID) t�
 PAID_SHARE = 0.85                  # explorer danh sách kênh không kèm minerPaid -> ước 85% escrow
 SPEND_RETRY = 300
 NETWORK_RETRY = 900                # lỗi mạng / 5xx -> 15 phút, GIỮ nonce (gửi lại an toàn)
+# Lỗi ở bước ĐỌC /chain, /limits: lượt này chưa gửi gì nên thử lại sớm không tạo đơn trùng. 01/01 08:07Z: một lần hết giờ chờ
+# làm làn này nghỉ 15 phút và lỡ trọn khung xin 08:11-08:21Z.
+READ_RETRY = 60
 CLOSED_RETRY = 1800                # faucet đóng / hết tiền -> 30 phút
 MAX_AMOUNT = 10000.0               # trần mỗi ví / 24 giờ từ 30/12 (trước 1000); số lớn hơn mức này là đơn vị sai -> không tin
 # Khoản người khác chuyển vào NHỎ hơn mức này không phải faucet (faucet cấp 10 / 25 FLOP). Testnet 29/11 08:32Z: một ví
@@ -630,12 +633,12 @@ def run_step(rec, wallet_priv, address: str, now: float, http_get, http_post, gr
         cs, chain = http_get(f"{base}/chain")
         ls, lim = http_get(f"{base}/limits")
     except Exception as e:
-        return done(f"error-read:{type(e).__name__}", retry=NETWORK_RETRY)
+        return done(f"error-read:{type(e).__name__}", retry=READ_RETRY)
     chain = chain if isinstance(chain, dict) else {}
     gen = str(chain.get("genesisHash") or "").lower()
     if cs != 200 or ls != 200 or not chain.get("network") or not gen or not isinstance(lim, dict):
         # 25/12: faucet lỗi tạm (5xx / thân rỗng) từng bị ghi "chain-mismatch" và nghỉ 1 giờ -> đợt kế thử lại, giữ nonce.
-        return done(f"error-read:http {cs}/{ls}", retry=NETWORK_RETRY)
+        return done(f"error-read:http {cs}/{ls}", retry=READ_RETRY)
     if chain.get("network") != "testnet" or gen != expected_genesis():
         # Faucet đổi mạng / genesis khác -> KHÔNG ký (ký là cam kết địa chỉ cho chuỗi đó).
         return done(f"chain-mismatch:{chain.get('network')}:{gen[:10]}", retry=3600)
