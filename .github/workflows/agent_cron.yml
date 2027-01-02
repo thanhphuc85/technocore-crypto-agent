@@ -68,7 +68,8 @@ jobs:
     # Run thường ~1–2 phút; lượt có phiên MUA TRỰC TIẾP chờ miner settle tới FLOP_DIRECT_RUN_BUDGET_SEC
     # (trần 7200 s = 120 phút, xem DIRECT_BUDGET_MAX_SEC trong agent_cron.py). Mặc định GitHub là 6 GIỜ: một
     # run treo sẽ giữ hàng đợi `concurrency`. 135 phút đủ cho 120 phút + dựng môi trường/lưu cache + biên.
-    timeout-minutes: 135
+    # 02/01: phiên ~5 giờ (FLOP_DIRECT_FIVE, tắt mặc định) cần FLOP_RUN_TIMEOUT_MIN = 355 và FLOP_DIRECT_RUN_BUDGET_SEC = 20400.
+    timeout-minutes: ${{ fromJSON(vars.FLOP_RUN_TIMEOUT_MIN || '135') }}
     env:
       # Có deploy key của lõi private không (fork không có secret này -> false). Secret không dùng trực tiếp trong `if:`.
       HAS_CORE: ${{ secrets.CORE_DEPLOY_KEY != '' }}
@@ -454,6 +455,13 @@ jobs:
           # Phiên tối đa mỗi lượt (mặc định 4; còn bị ngân sách thời gian của lượt chặn).
           FLOP_DIRECT_MAX_PER_RUN: ${{ vars.FLOP_DIRECT_MAX_PER_RUN }}
           FLOP_DIRECT_PARALLEL: ${{ vars.FLOP_DIRECT_PARALLEL }}
+          # Công tắc từng kiểu phiên của lõi private: BURST / STEADY / DEEP mặc định bật (đặt off để tắt), FIVE mặc định tắt (on để bật).
+          FLOP_DIRECT_BURST: ${{ vars.FLOP_DIRECT_BURST }}
+          FLOP_DIRECT_STEADY: ${{ vars.FLOP_DIRECT_STEADY }}
+          FLOP_DIRECT_DEEP: ${{ vars.FLOP_DIRECT_DEEP }}
+          FLOP_DIRECT_FIVE: ${{ vars.FLOP_DIRECT_FIVE }}
+          # Thời hạn thật của job (phút, xem timeout-minutes): agent tự giữ bước mua trong mức này trừ 15 phút.
+          FLOP_RUN_TIMEOUT_MIN: ${{ vars.FLOP_RUN_TIMEOUT_MIN }}
           # Chia số dư đầu lượt thành N phần, mỗi phiên cọc tối đa 1/N (core private; mặc định 1 = dồn hết).
           FLOP_DIRECT_SPLIT: ${{ vars.FLOP_DIRECT_SPLIT }}
           FLOP_DIRECT_MIN_SESSION_FLOP: ${{ vars.FLOP_DIRECT_MIN_SESSION_FLOP }}

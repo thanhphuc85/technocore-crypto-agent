@@ -1256,12 +1256,14 @@ def test_home_stops_when_the_held_claim_is_paid_meanwhile():
 def test_spend_hold_waits_while_the_wallet_can_still_spend_but_not_forever():
     st, H = {}, sp.SPEND_HOLD
     assert sp.spend_hold(st, 1000, 12.2, 0) == H                       # tiền vừa về
-    assert sp.spend_hold(st, 1600, 1.0, 2) == H                        # vừa mở hai phiên: tính giờ từ lúc này
-    assert sp.spend_hold(st, 1900, 1.0, 2) == H - 300
-    assert sp.spend_hold(st, 1600 + H, 1.0, 1) == 0                    # một phiên kẹt: quá hạn chờ thì xin
-    assert sp.spend_hold(st, 2000 + H, 1.0, 1) == 0
-    assert sp.spend_hold(st, 3000 + H, 15.0, 1) == H                   # tiền mới về: tính lại
-    assert sp.spend_hold(st, 4000 + H, 1.0, 0) == 0 and "spending" not in st
+    L = sp.fac.SESSION_HOLD
+    assert sp.spend_hold(st, 1600, 1.0, 2) == L                        # vừa mở hai phiên: tính giờ từ lúc này
+    assert sp.spend_hold(st, 1900, 1.0, 2) == L - 300
+    assert sp.spend_hold(st, 1600 + H, 1.0, 1) == L - H                # phiên ~5 giờ của lượt còn đang chạy: chờ tiếp
+    assert sp.spend_hold(st, 1600 + L, 1.0, 1) == 0                    # quá thời hạn một job GitHub: xin
+    assert sp.spend_hold(st, 2000 + L, 1.0, 1) == 0
+    assert sp.spend_hold(st, 3000 + L, 15.0, 1) == L                   # tiền mới về: tính lại
+    assert sp.spend_hold(st, 4000 + L, 1.0, 0) == 0 and "spending" not in st
 
 
 def test_a_long_session_is_paid_before_the_claim_goes_out():
@@ -1296,7 +1298,7 @@ def test_spend_hold_does_not_block_when_nothing_can_be_read_or_the_state_is_brok
     assert sp.spend_hold(st, 1000, None, None) == sp.SPEND_HOLD - 500 and st == {"spending": [500, 12.0]}   # đang chờ phiên: giữ như lần xem trước
     assert sp.spend_hold(st, 500 + sp.SPEND_HOLD, None, None) == 0                                          # nhưng không quá hạn chờ
     assert sp.spend_hold({}, 1000, None, 0) == 0 and sp.spend_hold({}, 1000, 2.0, None) == 0
-    assert sp.spend_hold({}, 1000, None, 1) == sp.SPEND_HOLD
+    assert sp.spend_hold({}, 1000, None, 1) == sp.fac.SESSION_HOLD
     assert sp.spend_hold({"spending": "x"}, 1000, 9.0, 0) == sp.SPEND_HOLD
     assert sp.spend_hold({"spending": [9e9, 9.0]}, 1000, 9.0, 0) == sp.SPEND_HOLD          # đồng hồ máy từng chạy sai
 
@@ -1327,8 +1329,9 @@ def test_an_unreadable_explorer_does_not_end_the_wait_for_running_sessions():
     """30/12: explorer trả 503 khoảng 1/7 lần đọc; trước đây một lần lỗi là xin ngay giữa phiên, chỉ được mức sàn 10 FLOP."""
     st = {}
     assert sp.spend_hold(st, 1000, 12.2, 0) == sp.SPEND_HOLD
-    assert sp.spend_hold(st, 1300, 1.0, 2) == sp.SPEND_HOLD
-    assert sp.spend_hold(st, 1600, 1.0, None) == sp.SPEND_HOLD - 300 and st["spending"][0] == 1300
+    L = sp.fac.SESSION_HOLD
+    assert sp.spend_hold(st, 1300, 1.0, 2) == L
+    assert sp.spend_hold(st, 1600, 1.0, None) == L - 300 and st["spending"][0] == 1300
     assert sp.spend_hold(st, 1900, 1.0, 0) == 0 and "spending" not in st                    # đọc được: phiên đã chốt thì xin
     assert sp.spend_hold(st, 2000, 1.0, None) == 0
 
@@ -1409,13 +1412,13 @@ def test_a_dead_session_stops_counting_once_its_run_has_ended(monkeypatch):
     cases = (([(T + 30 * m, "completed"), (T - 12 * m, "completed")], False),          # lượt mở phiên đã xong
              ([(T + 30 * m, "in_progress"), (T - 12 * m, "completed")], False),        # lượt đang chạy tạo sau: không phải lượt mở phiên
              ([(T + 30 * m, "pending"), (T - 12 * m, "in_progress")], True),           # lượt mở phiên còn chạy
-             ([(T + 30 * m, "completed")], True), ([], True), (None, True))            # danh sách không đủ dài / không đọc được
+             ([(T + 30 * m, "completed")], None), ([], None), (None, None))            # danh sách không đủ dài / không đọc được
     for runs, want in cases:
         asked = _runs(monkeypatch, runs)
         assert sp.agent_alive()(T) is want, runs
         assert asked == ["https://api.github.com/repos/me/agent/actions/workflows/agent_cron.yml/runs"]
     asked = _runs(monkeypatch, [(T - 1, "completed")], repo=None)
-    assert sp.agent_alive()(T) is True and not asked
+    assert sp.agent_alive()(T) is None and not asked
 
 
 def test_running_sessions_keeps_a_channel_that_is_settling_right_now():
@@ -1434,3 +1437,20 @@ def test_agent_repo_reads_the_git_origin(monkeypatch):
                       ("https://github.com/me/agent", "me/agent"), ("", None), ("https://example.com/a/b", None)):
         P.stdout = url
         assert sp.agent_repo() == want, url
+
+
+def test_a_five_hour_session_is_waited_for_only_while_its_run_is_known_to_be_alive():
+    fac, h, now = sp.fac, 3600, 1_000_000
+    rows = [{"status": "open", "openedAt": (now - 5 * h) * 1000}]
+    assert [fac.running_sessions(rows, now, a) for a in (lambda o: True, lambda o: False, lambda o: None, None)] == [1, 0, 0, 0]
+    assert fac.running_sessions(rows, now + 2 * h, lambda o: True) == 0                                     # quá thời hạn một job GitHub
+    young = [{"status": "open", "openedAt": (now - h) * 1000}]
+    assert [fac.running_sessions(young, now, a) for a in (lambda o: True, lambda o: False, lambda o: None, None)] == [1, 0, 1, 1]
+
+
+def test_an_explorer_error_in_the_fourth_hour_does_not_end_the_wait_for_a_five_hour_session():
+    st, h = {}, 3600
+    assert sp.spend_hold(st, 0, 1.0, 5) > 0
+    assert sp.spend_hold(st, 4 * h, 1.0, 5) == 2 * h and sp.spend_hold(st, 4 * h + 600, 1.0, None) > 0      # vừa đọc thấy còn phiên
+    assert sp.spend_hold(dict(st), 4 * h + sp.fac.BUSY_FRESH, 1.0, None) == 0                               # lâu không đọc được: thôi chờ
+    assert sp.spend_hold(st, 4 * h + 900, 1.0, 0) == 0 and not {"busy_at", "spending"} & set(st)            # xong hết: xin ngay

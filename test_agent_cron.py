@@ -4874,3 +4874,22 @@ def test_direct_day_counter_is_raised_to_the_escrow_the_chain_shows_today(monkey
     monkeypatch.setenv("FLOP_DIRECT_ENABLED", "off")
     monkeypatch.setattr(ac.requests, "get", lambda *a, **k: pytest.fail("mua trực tiếp tắt: không gọi explorer"))
     ac.direct_day_floor_from_chain({}, pk, now)
+
+
+def test_the_direct_step_gets_more_time_only_when_the_job_itself_has_it(monkeypatch):
+    monkeypatch.setattr(ac, "_RUN_STARTED", 0.0)
+    monkeypatch.setenv("FLOP_DIRECT_RUN_BUDGET_SEC", "20400")
+    for minutes, want in ((None, 7200), ("", 7200), ("135", 7200), ("355", 20400), ("240", 13500), ("999", 20400), ("nan", 7200), ("rác", 7200)):
+        monkeypatch.delenv("FLOP_RUN_TIMEOUT_MIN", raising=False) if minutes is None else monkeypatch.setenv("FLOP_RUN_TIMEOUT_MIN", minutes)
+        assert ac.direct_deadline() == want, minutes
+    monkeypatch.setenv("FLOP_DIRECT_RUN_BUDGET_SEC", "7200")
+    monkeypatch.setenv("FLOP_RUN_TIMEOUT_MIN", "355")
+    assert ac.direct_deadline() == 7200
+
+
+def test_the_workflow_passes_every_session_type_switch():
+    import os
+    text = open(os.path.join(os.path.dirname(os.path.abspath(ac.__file__)), ".github", "workflows", "agent_cron.yml"), encoding="utf-8").read()
+    for name in ("FLOP_DIRECT_BURST", "FLOP_DIRECT_STEADY", "FLOP_DIRECT_DEEP", "FLOP_DIRECT_FIVE", "FLOP_RUN_TIMEOUT_MIN"):
+        assert f"{name}: ${{{{ vars.{name} }}}}" in text, name
+    assert "timeout-minutes: ${{ fromJSON(vars.FLOP_RUN_TIMEOUT_MIN || '135') }}" in text

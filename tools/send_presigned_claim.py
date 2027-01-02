@@ -344,11 +344,11 @@ def agent_repo():
 
 def agent_alive():
     """Hàm `alive` cho fac.running_sessions: còn lượt Actions chưa xong nào tạo TRƯỚC lúc mở phiên không (đọc công khai, không cần khoá).
-    Không đọc được, hoặc danh sách không lùi tới lúc mở phiên -> coi như phiên còn chạy."""
+    Không đọc được, hoặc danh sách không lùi tới lúc mở phiên -> None (không rõ)."""
     repo, runs = agent_repo(), None
     try:
         if repo:
-            r = requests.get(f"https://api.github.com/repos/{repo}/actions/workflows/agent_cron.yml/runs", params={"per_page": "60"},
+            r = requests.get(f"https://api.github.com/repos/{repo}/actions/workflows/agent_cron.yml/runs", params={"per_page": "100"},
                              headers={"User-Agent": UA}, timeout=20)
             r.raise_for_status()
             runs = [(datetime.fromisoformat(x["created_at"].replace("Z", "+00:00")).timestamp(), x["status"]) for x in r.json()["workflow_runs"]]
@@ -357,7 +357,7 @@ def agent_alive():
 
     def alive(opened):
         before = [status for at, status in runs or [] if at <= opened]
-        return not before or any(status != "completed" for status in before)
+        return any(status != "completed" for status in before) if before else None
     return alive
 
 
@@ -367,7 +367,7 @@ def open_sessions(address: str, now: float):
         if i:
             time.sleep(2 * i)
         try:
-            r = requests.get(f"{EXPLORER}/api/compute-channels", params={"agent": address, "limit": "50"}, headers={"User-Agent": UA},
+            r = requests.get(f"{EXPLORER}/api/compute-channels", params={"agent": address, "limit": "100"}, headers={"User-Agent": UA},
                              timeout=20)
             r.raise_for_status()
             d = r.json()
