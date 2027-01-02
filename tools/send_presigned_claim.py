@@ -362,7 +362,7 @@ def agent_alive():
 
 
 def open_sessions(address: str, now: float):
-    """Số phiên của ví mở trong SPEND_HOLD giây qua mà chưa chốt; None = không đọc được."""
+    """Số phiên của ví đang chạy (fac.running_sessions); None = không đọc được. Có kênh chưa chốt mới hỏi GitHub."""
     for i in range(READ_TRIES):
         if i:
             time.sleep(2 * i)
@@ -372,7 +372,7 @@ def open_sessions(address: str, now: float):
             r.raise_for_status()
             d = r.json()
             rows = d.get("data") if isinstance(d, dict) else d
-            return fac.running_sessions(rows, now, agent_alive()) if fac.running_sessions(rows, now) else 0
+            return fac.running_sessions(rows, now, agent_alive()) if fac.running_sessions(rows, now, lambda opened: True) else 0
         except (requests.RequestException, ValueError, TypeError, AttributeError):
             continue
     return None

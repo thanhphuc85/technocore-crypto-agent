@@ -1454,3 +1454,24 @@ def test_an_explorer_error_in_the_fourth_hour_does_not_end_the_wait_for_a_five_h
     assert sp.spend_hold(st, 4 * h, 1.0, 5) == 2 * h and sp.spend_hold(st, 4 * h + 600, 1.0, None) > 0      # vừa đọc thấy còn phiên
     assert sp.spend_hold(dict(st), 4 * h + sp.fac.BUSY_FRESH, 1.0, None) == 0                               # lâu không đọc được: thôi chờ
     assert sp.spend_hold(st, 4 * h + 900, 1.0, 0) == 0 and not {"busy_at", "spending"} & set(st)            # xong hết: xin ngay
+
+
+@pytest.mark.parametrize("hours,run,want", [(1, "in_progress", 1), (3, "in_progress", 1), (5, "in_progress", 1), (7, "in_progress", 0), (3, "completed", 0)])
+def test_the_home_lane_counts_a_five_hour_session_to_its_end(monkeypatch, hours, run, want):
+    """02/01: bước lọc trước vẫn dùng mốc 150 phút -> phiên đã chạy 3 giờ bị đếm là 0 và máy nhà xin faucet giữa chừng."""
+    now = 1_798_709_000
+
+    class R:
+        def __init__(self, d):
+            self.d = d
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self.d
+    runs = {"workflow_runs": [{"created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - hours * 3600 - 300)), "status": run}]}
+    rows = {"data": [{"status": "open", "openedAt": (now - hours * 3600) * 1000}]}
+    monkeypatch.setattr(sp, "agent_repo", lambda: "me/agent")
+    monkeypatch.setattr(sp.requests, "get", lambda url, **k: R(runs if "github" in url else rows))
+    assert sp.open_sessions("5x", now) == want

@@ -516,7 +516,7 @@ SETTLE_GRACE = 15 * 60             # kênh "settling" vừa đổi trạng thái
 
 
 def running_sessions(rows, now: float, alive=None) -> int:
-    """Số phiên mở trong SPEND_HOLD giây qua mà chưa chốt. `alive(lúc mở)` -> lượt agent mở phiên đó còn chạy không (None = coi như còn).
+    """Số phiên chưa chốt. `alive(lúc mở)` -> lượt agent mở phiên đó còn chạy không: True = tính tới SESSION_HOLD, None = không rõ, tính tới SPEND_HOLD.
     Phiên hỏng vẫn "open" trên chain tới hết hạn kênh (31/12: hỏng 09:00Z, cả hai làn chờ nó tới 11:05Z), nhưng phiên chỉ sống trong lượt đã
     mở nó: lượt xong thì phiên cũng xong, trừ kênh đang chốt dở (SETTLE_GRACE)."""
     n = 0
