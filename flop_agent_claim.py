@@ -505,6 +505,10 @@ def spend_short(rec: dict, address: str, now: float, grants_fn, spend_fn):
 CAN_SPEND = 3.8
 # Phiên 120 lượt chạy tới ~107 phút; 299 phiên >= 100M G_n của mọi ví được trả sau 81 phút (giữa), 109 (p90), 125 (dài nhất) (đo 30/12).
 SPEND_HOLD = 150 * 60
+# 02/01: phiên ~5 giờ. Kênh mở trong một lượt CÒN ĐANG CHẠY thì chờ tới chừng này (GitHub cho một job tối đa 6 giờ); không biết lượt đó còn chạy
+# không thì vẫn theo SPEND_HOLD.
+SESSION_HOLD = 360 * 60
+BUSY_FRESH = 45 * 60               # lần cuối đọc thấy còn phiên lâu cách đây chưa tới chừng này: explorer lỗi thì vẫn coi là còn
 BALANCE_MOVED = 1.0                # số dư đổi chừng này giữa hai lần xem = tiền về hoặc vừa mở phiên: tính giờ lại từ đầu
 
 
@@ -512,16 +516,17 @@ SETTLE_GRACE = 15 * 60             # kênh "settling" vừa đổi trạng thái
 
 
 def running_sessions(rows, now: float, alive=None) -> int:
-    """Số phiên mở trong SPEND_HOLD giây qua mà chưa chốt. `alive(lúc mở)` -> lượt agent mở phiên đó còn chạy không (None = coi như còn).
+    """Số phiên chưa chốt. `alive(lúc mở)` -> lượt agent mở phiên đó còn chạy không: True = tính tới SESSION_HOLD, None = không rõ, tính tới SPEND_HOLD.
     Phiên hỏng vẫn "open" trên chain tới hết hạn kênh (31/12: hỏng 09:00Z, cả hai làn chờ nó tới 11:05Z), nhưng phiên chỉ sống trong lượt đã
     mở nó: lượt xong thì phiên cũng xong, trừ kênh đang chốt dở (SETTLE_GRACE)."""
     n = 0
     for c in rows:
         status, opened = str(c.get("status") or ""), int(c.get("openedAt") or 0) / 1000
-        if status not in ("open", "settling") or now - opened >= SPEND_HOLD:
+        if status not in ("open", "settling") or now - opened >= SESSION_HOLD:
             continue
         settling = status == "settling" and now - int(c.get("updatedAt") or 0) / 1000 < SETTLE_GRACE
-        n += bool(settling or alive is None or alive(opened))
+        known = None if alive is None else alive(opened)               # None = không rõ
+        n += bool(settling or (now - opened < SPEND_HOLD if known is None else known))
     return n
 
 
@@ -534,6 +539,7 @@ def spend_hold(state: dict, now: float, free, running, unread=None) -> int:
         return 0
     if not ((free is not None and free >= CAN_SPEND) or running or waiting):
         state.pop("spending", None)
+        state.pop("busy_at", None)
         return 0
     try:
         since, seen = (float(v) for v in state.get("spending"))
@@ -543,6 +549,14 @@ def spend_hold(state: dict, now: float, free, running, unread=None) -> int:
         since = now
     state["spending"] = [int(since), free if free is not None else seen]
     limit = unread if unread is not None and running is None and free is not None and free < CAN_SPEND else SPEND_HOLD
+    busy = state.get("busy_at")
+    if running:
+        state["busy_at"] = int(now)
+        limit = SESSION_HOLD
+    elif running == 0:
+        state.pop("busy_at", None)
+    elif isinstance(busy, (int, float)) and 0 <= now - busy < BUSY_FRESH and limit == SPEND_HOLD:
+        limit = SESSION_HOLD
     return max(0, int(since + limit - now))
 
 

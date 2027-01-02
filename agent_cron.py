@@ -3,6 +3,7 @@ import sys
 import re
 import time
 import json
+import math
 import base64
 import hashlib
 import random
@@ -3843,7 +3844,7 @@ def _claim_wallet_state(addr, now, buying=False) -> tuple:
     except Exception:
         pass
     try:
-        r = _explorer_get(f"{_explorer_base('testnet')}/api/compute-channels", params={"agent": addr, "limit": "50"},
+        r = _explorer_get(f"{_explorer_base('testnet')}/api/compute-channels", params={"agent": addr, "limit": "100"},
                          headers={"User-Agent": UA}, timeout=15)
         r.raise_for_status()
         d = r.json()
@@ -6421,7 +6422,15 @@ def direct_network(testnet: bool) -> str:
 # timeout-minutes 72 -> 90, vẫn chừa ~15 phút.
 # 27/12 (chủ ví): riêng một miner chạy 50 lượt, ~85-95 phút (đo ở ví khác: trả 25/25) -> trần 6300 s; timeout-minutes 90 -> 120.
 # 28/12 (chủ ví): miner đó lên 60 lượt, một phiên tới 6400 s -> trần 7200 s; timeout-minutes 120 -> 135, vẫn chừa 15 phút.
+# 02/01 (chủ ví duyệt viết): phiên ~5 giờ -> trần theo timeout-minutes thật của job (FLOP_RUN_TIMEOUT_MIN, GitHub cho tối đa 360 phút), luôn chừa
+# 15 phút. Không đặt biến = 135 phút, trần 7200 s như cũ.
 DIRECT_BUDGET_MAX_SEC = 7200.0
+DIRECT_BUDGET_TOP_SEC = 20400.0
+
+
+def direct_budget_max() -> float:
+    m = _env_float("FLOP_RUN_TIMEOUT_MIN", 135)
+    return max(DIRECT_BUDGET_MAX_SEC, min(DIRECT_BUDGET_TOP_SEC, (m - 15) * 60)) if math.isfinite(m) else DIRECT_BUDGET_MAX_SEC
 
 
 def direct_deadline() -> float:
@@ -6430,7 +6439,7 @@ def direct_deadline() -> float:
     DIRECT_BUDGET_MAX_SEC: job có timeout-minutes 135 và còn các bước dựng môi trường/lưu cache ngoài Python."""
     if _RUN_STARTED is None:
         return float("inf")
-    return _RUN_STARTED + max(60.0, min(DIRECT_BUDGET_MAX_SEC, _env_float("FLOP_DIRECT_RUN_BUDGET_SEC", 1020)))
+    return _RUN_STARTED + max(60.0, min(direct_budget_max(), _env_float("FLOP_DIRECT_RUN_BUDGET_SEC", 1020)))
 
 
 def run_deadline() -> float:

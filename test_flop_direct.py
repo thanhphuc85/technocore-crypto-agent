@@ -1503,7 +1503,7 @@ def test_direct_deadline_defaults_and_clamps(monkeypatch):
 def test_the_job_outlives_the_longest_direct_step():
     # Job bị GitHub giết giữa phiên = cọc kẹt: luôn chừa >= 15 phút sau hạn bước mua trực tiếp.
     y = open(os.path.join(os.path.dirname(os.path.abspath(ac.__file__)), ".github", "workflows", "agent_cron.yml"), encoding="utf-8").read()
-    longest = max(int(x) for x in re.findall(r"^    timeout-minutes: (\d+)", y, re.M))
+    longest = max(int(x) for x in re.findall(r"^    timeout-minutes: (?:\$\{\{ fromJSON\(vars\.FLOP_RUN_TIMEOUT_MIN \|\| ')?(\d+)", y, re.M))
     assert longest * 60 >= ac.DIRECT_BUDGET_MAX_SEC + 15 * 60
 
 
